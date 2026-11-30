@@ -9,6 +9,10 @@
 #include "gamenet/core/net/TcpConnection.h"
 #include "gamenet/core/net/TcpServer.h"
 
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+#include "../io_uring/timer_tail/peak_observer.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1238,6 +1242,74 @@ void runEcho(
     clients.clear();
 }
 
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+void runPeakEcho(
+    const Config& config,
+    const gamenet::net::InetAddress& address,
+    const std::string& payload,
+    SharedState& state,
+    Result& result,
+    gamenet::bench::PeakObservation& peak) {
+    auto clients = connectClients(config, address, state, false);
+    recordWorkingSet(result, config);
+    const auto begin = Clock::now() + 1200ms;
+    const auto end = begin + peak.window();
+    peak.arm(begin, end);
+
+    constexpr auto groups = gamenet::bench::PeakObservation::workerCount;
+    const auto groupSize = clients.size() / groups;
+    std::array<std::uint64_t, groups> scored{}, warmed{};
+    std::array<std::jthread, groups> peers;
+    for (std::size_t group = 0; group < groups; ++group) {
+        peers[group] = std::jthread([&, group] {
+            try {
+                peak.pinPeer(group);
+                const auto first = group * groupSize;
+                const auto last = first + groupSize;
+                std::string response(payload.size(), '\0');
+                for (auto started = Clock::now(); started < end; started = Clock::now()) {
+                    for (auto peer = first; peer < last; ++peer) {
+                        clients[peer].sendAll(payload);
+                    }
+                    for (auto peer = first; peer < last; ++peer) {
+                        clients[peer].receiveExact(response);
+                        if (response != payload) {
+                            throw std::runtime_error("peak echo payload mismatch");
+                        }
+                    }
+                    const auto completed = Clock::now();
+                    if (started < begin) {
+                        warmed[group] += groupSize;
+                    } else if (completed <= end) {
+                        scored[group] += groupSize;
+                    }
+                    if (peak.paced()) {
+                        std::this_thread::sleep_until(
+                            started + gamenet::bench::PeakObservation::tickPeriod);
+                    }
+                }
+            } catch (const std::exception& error) {
+                state.fail(error.what());
+            }
+        });
+    }
+    peak.measureOwnerCpu();
+    for (auto& peer : peers) {
+        peer.join();
+    }
+    peak.waitForTimers();
+    peak.recordLoad(scored, warmed, clients.size(), payload.size());
+    result.roundTrips = scored[0] + scored[1];
+    result.elapsedSeconds = std::chrono::duration<double>(peak.window()).count();
+    result.applicationBytes = 2U * payload.size() * result.roundTrips;
+    result.messagesPerSecond = result.roundTrips / result.elapsedSeconds;
+    result.throughputMiBPerSecond =
+        result.applicationBytes / (result.elapsedSeconds * kMebibyte);
+    state.beginClientClose();
+    clients.clear();
+}
+#endif
+
 void runConnections(
     const Config& config,
     const gamenet::net::InetAddress& address,
@@ -1746,6 +1818,14 @@ void printResult(const Config& config, const Result& result, const SharedState& 
 int run(const Config& config) {
     gamenet::base::Logger::setLogLevel(gamenet::base::Logger::FATAL);
     gamenet::net::EventLoop loop;
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+    gamenet::bench::PeakObservation peak;
+    if (peak.active() && (config.scenario != "echo" || config.eventLoopThreads != 2 ||
+            config.connections < 2 || config.connections % 2 != 0 ||
+            config.timeout < peak.window() + 2s)) {
+        throw std::invalid_argument("invalid Core echo configuration for peak observer");
+    }
+#endif
     gamenet::net::TcpServer server(
         &loop,
         gamenet::net::InetAddress(0, true),
@@ -1901,14 +1981,31 @@ int run(const Config& config) {
             });
     }
 
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+    if (peak.active()) {
+        peak.bindWorkers(server);
+    }
+#endif
     server.start();
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+    if (peak.active()) {
+        peak.pinCoordinator();
+    }
+#endif
     result.workingSetBefore = sampleWorkingSetBytes();
     const gamenet::net::InetAddress address = server.listenAddress();
 
     std::thread driver([&] {
         try {
             if (config.scenario == "echo") {
-                runEcho(config, address, payload, state, result);
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+                if (peak.active()) {
+                    runPeakEcho(config, address, payload, state, result, peak);
+                } else
+#endif
+                {
+                    runEcho(config, address, payload, state, result);
+                }
             } else if (config.scenario == "connections") {
                 runConnections(config, address, state, result);
             } else if (config.scenario == "connection-churn") {
@@ -1962,6 +2059,11 @@ int run(const Config& config) {
          result.acceptedSends + result.rejectedSends != config.connections)) {
         state.fail("slow-client admission accounting is inconsistent");
     }
+#ifdef GAMENET_TIMER_PEAK_OBSERVER
+    if (peak.active() && state.failure().empty()) {
+        peak.write(state.workerAcceptCounts(), state.connected(), state.disconnected());
+    }
+#endif
     printResult(config, result, state);
     return state.failure().empty() ? 0 : 1;
 }
