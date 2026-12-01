@@ -1,5 +1,9 @@
 # game-net-core 执行计划：HP0–HP8、callback RPC 与可选 TLS
 
+## 2026-12-01 网络核心工程检查点
+
+恢复时先读[本阶段交接](docs/development/2026-12-01-network-core-checkpoint.md)，再核对所在分支和远端 main。此次以 #45 合入点为基准，按“回调批次零进展清算 → TCP 真实消费者 → 原生性能复算”验收。交接中列有各项结果、原件和下一次启动的条件。
+
 ## KCP-C3：上层会话与广播集成验证（2026-11-17 用户授权）
 
 复用已有 API，以真实 IPv4/IPv6 KCP 端点连接独立网络、管理与逻辑 owner。
