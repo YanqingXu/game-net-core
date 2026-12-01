@@ -15,6 +15,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -23,6 +24,8 @@ struct ClientArgs {
     std::uint16_t port{7000};
     std::string message{"hello"};
 };
+
+enum class ReplyStatus { Waiting, Matched, Failed };
 
 [[noreturn]] void printUsageAndExit() {
     std::cerr << "usage: echo_client <ip> <port> [message]\n";
@@ -60,46 +63,75 @@ ClientArgs parseArgs(int argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
     const ClientArgs args = parseArgs(argc, argv);
+    std::string_view remaining(args.message);
+    ReplyStatus status = ReplyStatus::Waiting;
 
     gamenet::net::EventLoop loop;
     gamenet::net::TcpClient client(&loop, gamenet::net::InetAddress(args.ip, args.port), "echo_client");
 
-    bool echoed = false;
+    const auto finish = [&](ReplyStatus result, const gamenet::net::TcpConnectionPtr& connection) {
+        if (status != ReplyStatus::Waiting) {
+            return;
+        }
+        status = result;
+        if (result == ReplyStatus::Matched) {
+            std::cout << args.message << '\n';
+            connection->shutdown();
+        } else if (connection && connection->connected()) {
+            connection->forceClose();
+        }
+        client.stop();
+        loop.quit();
+    };
 
-    client.setConnectionCallback([&](const gamenet::net::TcpConnectionPtr& connection) {
+    client.setConnectionCallback([&, finish](const gamenet::net::TcpConnectionPtr& connection) {
         if (connection->connected()) {
             std::cout << "connected " << connection->peerAddress().toIpPort() << '\n';
             if (connection->trySend(args.message) !=
                 gamenet::net::TcpSendResult::Accepted) {
                 std::cerr << "echo request was not admitted\n";
-                connection->forceClose();
-                client.stop();
-                loop.quit();
+                finish(ReplyStatus::Failed, connection);
+            } else if (remaining.empty()) {
+                finish(ReplyStatus::Matched, connection);
             }
             return;
         }
 
         std::cout << "disconnected\n";
+        if (status == ReplyStatus::Waiting) {
+            std::cerr << "connection closed before the full echo arrived\n";
+            finish(ReplyStatus::Failed, connection);
+        }
     });
 
-    client.setMessageCallback([&](const gamenet::net::TcpConnectionPtr& connection, gamenet::net::Buffer* buffer) {
-        const std::string reply = buffer->retrieveAllAsString();
-        std::cout << reply << '\n';
-
-        echoed = (reply == args.message);
-        connection->shutdown();
-        client.stop();
-        loop.quit();
+    client.setMessageCallback([&, finish](const gamenet::net::TcpConnectionPtr& connection,
+                                           gamenet::net::Buffer* buffer) {
+        const auto count = buffer->readableBytes();
+        const bool matches = remaining.starts_with(std::string_view(buffer->peek(), count));
+        buffer->retrieveAll();
+        if (status != ReplyStatus::Waiting) {
+            return;
+        }
+        if (!matches) {
+            std::cerr << "echo reply differs from the request\n";
+            finish(ReplyStatus::Failed, connection);
+            return;
+        }
+        remaining.remove_prefix(count);
+        if (remaining.empty()) {
+            finish(ReplyStatus::Matched, connection);
+        }
     });
 
-    loop.runAfter(std::chrono::seconds(5), [&] {
-        std::cerr << "echo_client timed out\n";
-        client.stop();
-        loop.quit();
+    loop.runAfter(std::chrono::seconds(5), [&, finish] {
+        if (status == ReplyStatus::Waiting) {
+            std::cerr << "echo_client timed out\n";
+            finish(ReplyStatus::Failed, nullptr);
+        }
     });
 
     client.connect();
     loop.loop();
 
-    return echoed ? 0 : 1;
+    return status == ReplyStatus::Matched ? 0 : 1;
 }

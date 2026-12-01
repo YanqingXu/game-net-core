@@ -1830,36 +1830,20 @@ bool TcpServer::forceCloseAllConnections() {
         threadPool_->recordConnectionClosed(connection->getLoop());
     }
 
-    auto remaining = std::make_shared<std::atomic<std::size_t>>(connections.size());
-    std::weak_ptr<void> lifetime = lifetimeToken_;
-    EventLoop* baseLoop = loop_;
-    EventLoopThreadPool* threadPool = threadPool_.get();
-    auto notifyClosed = [remaining, lifetime, baseLoop, threadPool] {
-        if (remaining->fetch_sub(1) != 1) {
-            return;
-        }
-
-        baseLoop->runInLoop([lifetime, threadPool] {
-            if (lifetime.lock()) {
-                threadPool->stop();
-            }
-        });
-    };
-
+    // The destructor has revoked the server lifetime. Retire connections on
+    // their owners; the pool's thread destructors join after draining them.
     for (auto& [name, connection] : connections) {
         (void)name;
         EventLoop* connectionLoop = connection->getLoop();
-        connectionLoop->runInLoop([connection, notifyClosed] {
-            connection->setCloseCallback([notifyClosed](const TcpConnectionPtr& conn) {
+        connectionLoop->runInLoop([connection] {
+            connection->setCloseCallback([](const TcpConnectionPtr& conn) {
                 conn->connectDestroyed();
-                notifyClosed();
             });
             if (!connection->disconnected()) {
                 connection->forceClose();
                 return;
             }
             connection->connectDestroyed();
-            notifyClosed();
         });
     }
 

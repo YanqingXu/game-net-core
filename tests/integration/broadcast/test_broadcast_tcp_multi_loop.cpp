@@ -19,12 +19,26 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+static void stopServerThenQuit(gamenet::net::TcpServer& server, gamenet::net::EventLoop& loop) {
+    using namespace std::chrono_literals;
+    const auto stopped = server.stopGracefully();
+    loop.runEvery(1ms, [&loop, stopped] {
+        if (stopped.wait_for(0ms) != std::future_status::ready) return;
+        const auto result = stopped.get();
+        GAMENET_TEST_ASSERT(result.outcome == gamenet::net::TcpServerStopOutcome::Drained);
+        GAMENET_TEST_ASSERT(result.forcedConnectionCount == 0);
+        loop.quit();
+    });
+}
 
 void verifyReconnectAndMultiLoopDelivery() {
     using namespace std::chrono_literals;
@@ -58,8 +72,7 @@ void verifyReconnectAndMultiLoopDelivery() {
         broadcastScheduled = false;
         receivedThisCycle = 0;
         if (cycle == reconnectCycles) {
-            server.stop();
-            loop.quit();
+            stopServerThenQuit(server, loop);
             return;
         }
         startCycle();
@@ -196,7 +209,6 @@ void verifyNonReadingPeerDoesNotBlockAnotherOwnerLoop() {
     bool slowRecoveryObserved = false;
     bool slowRecoveryStarted = false;
     std::atomic<bool> slowReadComplete{false};
-    std::atomic<std::size_t> slowReceivedBytes{0};
     std::thread slowReader;
     int disconnectedConnections = 0;
 
@@ -226,8 +238,7 @@ void verifyNonReadingPeerDoesNotBlockAnotherOwnerLoop() {
             normalEndpoint->ownerExecutor().post(
                 [endpoint = std::move(normalEndpoint)] {}) ==
             gamenet::net::PostResult::Accepted);
-        server.stop();
-        loop.quit();
+        stopServerThenQuit(server, loop);
     };
 
     finishWhenRecovered = [&] {
@@ -272,17 +283,17 @@ void verifyNonReadingPeerDoesNotBlockAnotherOwnerLoop() {
         slowRecoveryStarted = true;
         slowReader = std::thread([&] {
             std::array<char, 64 * 1024> bytes{};
-            while (slowReceivedBytes.load(std::memory_order_relaxed) <
-                   expectedBytes.size()) {
+            std::string_view remaining(expectedBytes);
+            while (!remaining.empty()) {
                 const int received = ::recv(
                     slowClientFd,
                     bytes.data(),
                     static_cast<int>(bytes.size()),
                     0);
                 if (received > 0) {
-                    slowReceivedBytes.fetch_add(
-                        static_cast<std::size_t>(received),
-                        std::memory_order_relaxed);
+                    const std::string_view chunk(bytes.data(), static_cast<std::size_t>(received));
+                    GAMENET_TEST_ASSERT(remaining.starts_with(chunk));
+                    remaining.remove_prefix(chunk.size());
                     continue;
                 }
                 GAMENET_TEST_ASSERT(received < 0);
@@ -404,9 +415,6 @@ void verifyNonReadingPeerDoesNotBlockAnotherOwnerLoop() {
     GAMENET_TEST_ASSERT(slowWasOpenWhenNormalCompleted);
     GAMENET_TEST_ASSERT(slowRecoveryObserved);
     GAMENET_TEST_ASSERT(slowReadComplete.load(std::memory_order_acquire));
-    GAMENET_TEST_ASSERT(
-        slowReceivedBytes.load(std::memory_order_relaxed) ==
-        expectedBytes.size());
     GAMENET_TEST_ASSERT(disconnectedConnections == 2);
     GAMENET_TEST_ASSERT(server.connectionCount() == 0);
     GAMENET_TEST_ASSERT(receivedBytes == expectedBytes);

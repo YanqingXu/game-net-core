@@ -102,7 +102,7 @@ def main() -> None:
         "bool TcpServer::forceCloseAllConnections()",
         server_source,
     )
-    run_in_loop = "connectionLoop->runInLoop([connection, notifyClosed]"
+    run_in_loop = "connectionLoop->runInLoop([connection]"
     require(run_in_loop in force_close_all, "TcpServer teardown must marshal to each connection loop")
     callback_position = force_close_all.find("connection->setCloseCallback", force_close_all.find(run_in_loop))
     require(callback_position >= 0, "TcpServer must replace the close callback inside the connection-loop task")
