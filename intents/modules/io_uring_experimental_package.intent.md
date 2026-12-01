@@ -96,6 +96,28 @@ Foreign requests use the Adapter's bounded owner-loop entry.
 capacity, queued-notice retention, repeated generation reuse, stale cancellation
 rejection, lease lifetime, and final drain.
 
+### Hub close retirement scan
+
+The EventLoop owner tracks routes in `Closing`. Only the first transition into
+`Closing` increments the count, and retirement decrements it before publishing
+the close callback. The Hub skips its normal retirement scan when the count is
+zero and stops the current scan once retirement returns with no closing routes.
+It rechecks the count after callbacks, so a callback that closes a lower slot
+or a replacement generation remains eligible for the same retirement process.
+Retirement of a closing route still waits for its target terminals. A callback
+that starts aggregate stop leaves remaining routes to the physical Pump drain.
+
+The Hub owns route, socket, operation and accepted-output retirement through the
+existing Pump drain. Owner callbacks may re-enter to close a neighbor or admit
+and close a replacement generation. Foreign requests continue through the
+Adapter's bounded owner-loop entry.
+
+`tests/contract/io_engine/test_io_uring_tcp_connection_hub.cpp` verifies reentrant
+close and generation reuse, synchronous retirement of an already-ready lower
+slot, callback-initiated aggregate stop, repeated close, and aggregate EventLoop
+quit. The installed slow-reader consumer verifies accepted-byte delivery and
+final drain.
+
 ## 4. Failure and Compatibility Boundary
 
 - Missing component, non-Linux enablement, absent target/header, invalid
