@@ -80,6 +80,22 @@ of a re-armed Recv, multiple submissions, contained exceptions, cancellation of
 Send, quiesce, and SQ capacity one. The installed consumer exercises byte-exact
 echo and accepted-output retirement during slow-reader shutdown.
 
+### Operation slot allocation
+
+The Engine keeps a fixed free-slot chain on its EventLoop owner. Successful
+admission removes one slot after reserving a native SQE. The exact target
+generation is reserved while active and while its terminal notice is queued.
+Only taking that notice returns the slot to the chain. Rejected admission
+leaves the free chain intact, and a cancel CQE settles the cancel request.
+
+The taken notice owns the payload and optional lease through consumer return.
+An owner callback can submit a new generation or cancel an active operation.
+Foreign requests use the Adapter's bounded owner-loop entry.
+
+`tests/contract/io_engine/test_io_uring_completion_engine.cpp` verifies full
+capacity, queued-notice retention, repeated generation reuse, stale cancellation
+rejection, lease lifetime, and final drain.
+
 ## 4. Failure and Compatibility Boundary
 
 - Missing component, non-Linux enablement, absent target/header, invalid
