@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "gamenet/experimental/io_uring/IoUringTcpConnectionHub.h"
+#include "installed_acceptance/hub_diagnostic.h"
 
 #include "gamenet/core/net/Buffer.h"
 #include "gamenet/core/net/EventLoop.h"
@@ -154,10 +155,13 @@ std::int64_t steadyNanoseconds() {
         Clock::now().time_since_epoch()).count();
 }
 
-void observeRouteClosed(SharedObservation& observation) {
+void observeRouteClosed(SharedObservation& observation,
+                        std::uint32_t slot = 0, std::uint32_t generation = 0) {
     observation.activeRoutes.fetch_sub(1, std::memory_order_relaxed);
     const auto closed = observation.closeCompletions.fetch_add(
         1, std::memory_order_relaxed) + 1;
+    gamenet_hub_diagnostic::event(gamenet_hub_diagnostic::Kind::ObservedClose,
+                                slot, generation, static_cast<std::uint32_t>(closed));
     if (closed <= kChurnWaves * kReplacementsPerWave &&
         closed % kReplacementsPerWave == 0) {
         observation.waveRetiredNs[closed / kReplacementsPerWave - 1].store(
@@ -499,11 +503,15 @@ WorkloadResult runWorkload(
 
         const auto first = wave * kReplacementsPerWave;
         const auto retirementStarted = steadyNanoseconds();
+        gamenet_hub_diagnostic::peerBegin(wave, retirementStarted);
         for (std::size_t index = first;
              index < first + kReplacementsPerWave;
              ++index) {
+            gamenet_hub_diagnostic::peerCloseBegin(wave, index - first);
             clients[index].close();
+            gamenet_hub_diagnostic::peerCloseEnd(wave, index - first);
         }
+        gamenet_hub_diagnostic::peerEnd(wave);
         waitUntil(
             [&] {
                 return observation.waveRetiredNs[wave].load(std::memory_order_acquire) != 0 &&
@@ -512,6 +520,7 @@ WorkloadResult runWorkload(
             },
             "route retirement");
         const auto retiredAt = observation.waveRetiredNs[wave].load(std::memory_order_acquire);
+        gamenet_hub_diagnostic::peerRetired(wave, retiredAt);
         if (retiredAt <= retirementStarted) {
             throw std::logic_error("route retirement did not follow its wave");
         }
@@ -727,9 +736,9 @@ void runIoUringSample(Sample& sample) {
                     }
                 },
             .closeConsumer =
-                [&](uring::IoUringTcpConnectionIdentity,
+                [&](uring::IoUringTcpConnectionIdentity identity,
                     uring::IoUringTcpHubCloseReason) {
-                    observeRouteClosed(observation);
+                    observeRouteClosed(observation, identity.slot, identity.generation);
                 },
         };
     });
@@ -753,6 +762,7 @@ void runIoUringSample(Sample& sample) {
     bool timedOut = false;
     Clock::time_point listenerStopStarted{};
     const auto monitor = loop.runEvery(1ms, [&] {
+        gamenet_hub_diagnostic::Monitor diagnosticMonitor;
         sampleProcessHighWater(sample);
         const auto metrics = hub.metrics();
         const auto listenerMetrics = hub.listenerMetrics();
@@ -980,7 +990,9 @@ void printSample(Sample sample) {
               << sample.finalPendingSendBytes << ",\n"
               << "    \"final_engine_owned_bytes\": ";
     printOptional(sample.finalEngineOwnedBytes);
-    std::cout << "\n  }\n}\n";
+    std::cout << "\n  },\n  \"diagnostic\": ";
+    gamenet_hub_diagnostic::print(std::cout);
+    std::cout << "\n}\n";
 }
 
 Backend parseBackend(int argc, char* argv[]) {
