@@ -165,6 +165,9 @@ jobs:
       - name: Build
         run: python3 tools/run_linux_ci_build.py build build
 
+      - name: Exercise the TCP echo client
+        run: python3 tests/integration/tcp/check_echo_client.py build/examples/echo_client
+
       - name: Test
         run: >
           ctest --test-dir build --output-on-failure --timeout 60
@@ -1351,6 +1354,10 @@ jobs:
       - name: Build Release
         shell: pwsh
         run: cmake --build build-windows-release --config Release --parallel
+
+      - name: Exercise the TCP echo client
+        shell: pwsh
+        run: python tests/integration/tcp/check_echo_client.py build-windows-release/examples/Release/echo_client.exe
 
       - name: Test Release
         shell: pwsh
