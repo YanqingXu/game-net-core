@@ -217,8 +217,14 @@ private:
     void flushOrFailClosed() {
         sendFlushDeferred_ = false;
         try {
-            const auto flushed = engine_.flush();
-            if (flushed.nativeError != 0) {
+            auto flushed = engine_.flush();
+            // A short submission can leave part of the batch staged. Retry
+            // only while the kernel consumes SQEs.
+            while (flushed.pending != 0 && flushed.nativeError == 0 &&
+                   flushed.submitted != 0) {
+                flushed = engine_.flush();
+            }
+            if (flushed.nativeError != 0 || flushed.pending != 0) {
                 recordDriveFailure();
             }
         } catch (...) {

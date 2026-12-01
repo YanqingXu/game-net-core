@@ -132,7 +132,9 @@ void testRegistrationFailureRollsBackEngine() {
     GAMENET_TEST_ASSERT(loop.pendingLifecycleNodeCount() == 0);
 }
 
-enum class SendAction { OutsideConsumer, NoRearm, Throw, Rearm, Twice, Cancel, Quiesce };
+enum class SendAction {
+    OutsideConsumer, NoRearm, Throw, Rearm, RearmAndCancel, Twice, Cancel, Quiesce
+};
 
 void testSendCommitBoundary(SendAction action, unsigned entries) {
     gamenet::net::EventLoop loop;
@@ -143,6 +145,7 @@ void testSendCommitBoundary(SendAction action, unsigned entries) {
     const std::string expected("before\0after", 12);
     const std::size_t expectedSends = action == SendAction::Twice ? 2 : 1;
     std::size_t sends = 0;
+    std::size_t cancelledReceives = 0;
     std::size_t receivedBytes = 0;
     bool timeout = false;
     auto admitSend = [&] {
@@ -169,7 +172,11 @@ void testSendCommitBoundary(SendAction action, unsigned entries) {
             if (++sends == expectedSends) loop.quit();
             return;
         }
-        if (notice.status() == uring::IoUringCompletionStatus::Cancelled) return;
+        GAMENET_TEST_ASSERT(notice.kind() == uring::IoUringOperationKind::Receive);
+        if (notice.status() == uring::IoUringCompletionStatus::Cancelled) {
+            ++cancelledReceives;
+            return;
+        }
         GAMENET_TEST_ASSERT(notice.payload() == "a");
         const auto identity = admitSend();
         if (action == SendAction::Twice) {
@@ -179,9 +186,13 @@ void testSendCommitBoundary(SendAction action, unsigned entries) {
         }
         lease.reset();
         GAMENET_TEST_ASSERT(!observed.expired());
-        if (action == SendAction::Rearm) {
-            GAMENET_TEST_ASSERT(pointer->enqueueRecv(pair.pump.get(), 1).result ==
-                                uring::IoUringSubmissionResult::Accepted);
+        if (action == SendAction::Rearm || action == SendAction::RearmAndCancel) {
+            const auto rearm = pointer->enqueueRecv(pair.pump.get(), 1);
+            GAMENET_TEST_ASSERT(rearm.result == uring::IoUringSubmissionResult::Accepted);
+            if (action == SendAction::RearmAndCancel) {
+                GAMENET_TEST_ASSERT(pointer->cancel(rearm.identity) ==
+                                    uring::IoUringCancelResult::Accepted);
+            }
         } else if (action == SendAction::Cancel) {
             // Must not become RejectedNotSubmitted because Send was staged.
             GAMENET_TEST_ASSERT(pointer->cancel(identity) == uring::IoUringCancelResult::Accepted);
@@ -212,6 +223,8 @@ void testSendCommitBoundary(SendAction action, unsigned entries) {
     loop.loop();
     const auto result = pump.stopFuture().get();
     GAMENET_TEST_ASSERT(!timeout && sends == expectedSends && observed.expired());
+    GAMENET_TEST_ASSERT(cancelledReceives ==
+                        (action == SendAction::Rearm || action == SendAction::RearmAndCancel ? 1 : 0));
     GAMENET_TEST_ASSERT(result.pump.maxConsumerDepth == 1 && result.pump.driveFailures == 0);
     GAMENET_TEST_ASSERT(result.pump.consumerFailures == (action == SendAction::Throw ? 1 : 0));
     GAMENET_TEST_ASSERT(result.engine.activeOperations == 0 && result.engine.readyNotices == 0 &&
@@ -233,8 +246,8 @@ int main() {
     testRegistrationFailureRollsBackEngine();
     testActiveDestructionFailsFastWithoutOwnerWait();
     for (const auto action : {SendAction::OutsideConsumer, SendAction::NoRearm,
-                             SendAction::Throw, SendAction::Rearm, SendAction::Twice,
-                             SendAction::Cancel, SendAction::Quiesce}) {
+                             SendAction::Throw, SendAction::Rearm, SendAction::RearmAndCancel,
+                             SendAction::Twice, SendAction::Cancel, SendAction::Quiesce}) {
         testSendCommitBoundary(action, 2);
     }
     testSendCommitBoundary(SendAction::NoRearm, 1);
