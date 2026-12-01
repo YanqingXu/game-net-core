@@ -20,7 +20,7 @@
 
 ## 重跑
 
-需要支持本包所需 io_uring 操作、且允许 strace 跟踪本用户测试子进程的 Linux 环境。下列命令从含探针的工程根目录执行。保留 `base` 可复用原始库版本，也可换成要复核的提交。探针源码放在 [probe_io_uring_zero_progress.cpp](../../tests/contract/io_engine/probe_io_uring_zero_progress.cpp)。
+需要支持本包所需 io_uring 操作、且允许 strace 跟踪本用户测试子进程的 Linux 环境。下列命令从含探针的工程根目录执行。保留 `base` 可复用原始库版本，也可换成要复核的提交。探针源码放在 [test_io_uring_zero_progress_probe.cpp](../../tests/contract/io_engine/test_io_uring_zero_progress_probe.cpp)。
 
 ```bash
 set -euo pipefail
@@ -34,7 +34,7 @@ cmake -S "$run/source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$build" --parallel 4 --target gamenet_io_uring_event_loop_pump_contract gamenet_io_uring_contract
 ctest --test-dir "$build" -R '^contract\.io_engine\.test_io_uring_(event_loop_pump|completion_engine)$' \
   --output-on-failure --no-tests=error --timeout 12 --output-junit "$run/contracts.xml"
-c++ -std=c++23 -O3 -DNDEBUG -I "$run/source/include" tests/contract/io_engine/probe_io_uring_zero_progress.cpp \
+c++ -std=c++23 -O3 -DNDEBUG -I "$run/source/include" tests/contract/io_engine/test_io_uring_zero_progress_probe.cpp \
   "$build/src/experimental/io_uring/libgamenet_experimental_io_uring.a" \
   "$build/src/core/libgamenet_core.a" -pthread -o "$run/probe"
 timeout 10s strace -qq -e trace=io_uring_enter -o "$run/control.trace" "$run/probe" control
