@@ -55,6 +55,31 @@ automatic io_uring choice is introduced.
   source-private composition and releases it only after the existing physical
   final-drain summary is ready.
 
+### Owner-callback Send batching
+
+On a Running Pump with an SQ capacity greater than one, the EventLoop owner may
+stage one accepted Send within a completion consumer. The next accepted
+operation flushes the staged Send with the new submission. A consumer return
+or contained exception flushes any staged Send within that dispatch. A
+cancellation first flushes the staged target so Engine cancellation observes
+its submitted identity. Send uses immediate commit outside the consumer, on a
+one-entry SQ, and when the Pump is quiescing.
+If the kernel accepts only part of a batch, the Pump retries the remaining
+entries while submission makes progress. An error or no progress activates
+the existing quiesce and drain path.
+
+The Pump owns the staging flag on the EventLoop thread. The Engine owns the
+accepted operation's payload and lease through target completion and notice
+retirement. Consumers may re-enter submission, cancel, and quiesce on the
+owner. The Adapter marshals accepted foreign commands through its existing
+bounded owner-loop entry.
+
+`tests/contract/io_engine/test_io_uring_event_loop_pump.cpp` verifies immediate
+non-callback progress, Send with and without Recv re-arm, immediate cancellation
+of a re-armed Recv, multiple submissions, contained exceptions, cancellation of
+Send, quiesce, and SQ capacity one. The installed consumer exercises byte-exact
+echo and accepted-output retirement during slow-reader shutdown.
+
 ## 4. Failure and Compatibility Boundary
 
 - Missing component, non-Linux enablement, absent target/header, invalid

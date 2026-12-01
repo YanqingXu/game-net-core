@@ -140,13 +140,23 @@ public:
         ownerLoop_->assertInLoopThread();
         synchronizeLoopPhase();
         auto outcome = engine_.enqueueSend(socket, payload, std::move(lease));
-        flushAccepted(outcome);
+        // Stage at most one Send during owner completion dispatch. A following
+        // Recv re-arm can flush both SQEs via the existing admission path.
+        if (outcome.result == IoUringSubmissionResult::Accepted &&
+            phase_ == Phase::Running && consumerDepth_ != 0 &&
+            options_.engine.entries > 1 && !sendFlushDeferred_) {
+            sendFlushDeferred_ = true;
+        } else {
+            flushAccepted(outcome);
+        }
         return outcome;
     }
 
     IoUringCancelResult cancel(IoUringOperationIdentity identity) {
         ownerLoop_->assertInLoopThread();
         synchronizeLoopPhase();
+        // The cancellation contract applies to a physically submitted identity.
+        if (sendFlushDeferred_) flushOrFailClosed();
         const auto result = engine_.cancel(identity);
         if (result == IoUringCancelResult::Accepted) {
             flushOrFailClosed();
@@ -205,9 +215,16 @@ private:
     }
 
     void flushOrFailClosed() {
+        sendFlushDeferred_ = false;
         try {
-            const auto flushed = engine_.flush();
-            if (flushed.nativeError != 0) {
+            auto flushed = engine_.flush();
+            // A short submission can leave part of the batch staged. Retry
+            // only while the kernel consumes SQEs.
+            while (flushed.pending != 0 && flushed.nativeError == 0 &&
+                   flushed.submitted != 0) {
+                flushed = engine_.flush();
+            }
+            if (flushed.nativeError != 0 || flushed.pending != 0) {
                 recordDriveFailure();
             }
         } catch (...) {
@@ -287,6 +304,9 @@ private:
             ++metrics_.consumerFailures;
         }
         --consumerDepth_;
+        // A callback that pauses reads or has no next operation still commits
+        // its admitted Send in this dispatch, including the exceptional path.
+        if (sendFlushDeferred_) flushOrFailClosed();
     }
 
     void requestContinuation() noexcept {
@@ -371,6 +391,7 @@ private:
     bool lifecycleAttached_{false};
     bool channelRegistered_{false};
     bool driving_{false};
+    bool sendFlushDeferred_{false};
     bool continuationRequested_{false};
     bool destroyed_{false};
 };
