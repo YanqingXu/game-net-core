@@ -16,7 +16,7 @@
 | 2 · 消费者收发与关闭 | 示例能接收跨回调的完整字节流；慢读消费者恢复后可核对交付与余额 | 修复 `3c22218` 通过 IOCP 与 epoll 黑盒。广播和容量场景的实测范围及额外字节断言见[消费者记录](2026-12-01-tcp-profile-consumer.md)。 |
 | 3 · 性能证据 | 核对二进制和负载身份，复算 #45 稳态收益与后继 Hub 的换连代价 | #45 在两个已测负载重复中均降低每次回显的 owner CPU。Hub 候选触发退役耗时护栏，继续留在实验分支。详见[原始数据、配对变化及重放](2026-12-01-slot-performance-evidence.md)。 |
 
-**冻结源码**。`6cb83386cc06fefe988ceb7c86418aacfe355395` 包含客户端修复、独立 io_uring 探针、性能复算、慢读断言和服务器析构修复。后续仅更新交接文档。原始容量测量及 io_uring 实验仍分别绑定各自记录中的源码和二进制。
+**冻结源码**。生产代码及默认全量回归绑定 `6cb83386cc06fefe988ceb7c86418aacfe355395`。补验提交 `412380feb12126e874f1d6ce54eadaeff0f3a329` 只加强已有的实验性 Linux Engine 合同。原始容量测量及 io_uring 实验分别绑定各自记录中的源码和二进制。
 
 | 本地提交 | 可单独审阅的内容 |
 | --- | --- |
@@ -25,8 +25,48 @@
 | `b5aa21e` | 原生性能档案的逐帧身份、分母和配对复算 |
 | `269deed` | 慢读端逐字节检查和等待服务器完成关闭的消费者用例 |
 | `6cb8338` | TcpServer 析构清理、同一断言的双平台红绿以及相应 intent |
+| `412380f` | 核对旧通知经历槽位换代后的 payload 及每个 lease 的释放 |
 
 **正式性能门**。本次直接查询 `gh api repos/YanqingXu/game-net-core/actions/runners`，注册数为 0；`gh run list --repo YanqingXu/game-net-core --workflow hot-path-benchmark.yml --limit 1` 返回空列表。下一次正式 HP0 执行需要同一源码提交、两台带 `gamenet-performance` 标签的固定原生 Linux/Windows runner、各自经过复核的 observer 路径和频率策略。资源就绪后先执行已有 workflow 的 preflight，再决定能否采样。
+
+## 补验：调用方保留旧通知时的槽位换代
+
+恢复时核对了远端 main 仍为 `f016487`、本地交接为 `2173acc`，上轮 21 份原件均匹配验收索引。原有 Engine 合同在四个槽位上连续复用 16 轮，所有轮次都发送 `q`，最后一次性释放 64 个通知。两代通知即使拿反，也可能满足“所有字节都是 q、所有 lease 最终释放”的旧断言。因此本次补验更改了预期数据和观测位置。[登记合同](../../tests/contract/io_engine/test_io_uring_completion_engine.cpp)
+
+1. owner 通过 `enqueueRecv → flush → wait → publishTerminal` 得到终态通知。已解码而尚未取走的通知继续占槽；四槽均被占用时，新增 Recv 返回 `OperationLimit`。
+2. `takeNextNotice` 核对槽位与代际后返还槽，旧通知携带 payload 和 lease 交给调用方。下一轮占满同一组槽时，用上一轮身份发起的 cancel 必须返回 `RejectedInvalid`。测试按完整身份匹配通知，允许任意完成顺序，每轮使用不同的字节。
+3. `shutdown(0ms)` 返回 `Drained` 后，active、pending submit、pending cancel completion、ready notice、engine owned bytes 均为零。此时 64 个已取走的通知仍由调用方保留。逐个读取并销毁时，每个通知持有的 lease 在销毁前存活，随后立即释放；以后几轮的通知还能交付原来的字节。[槽位与所有权实现](../../src/experimental/io_uring/IoUringCompletionEngine.cc)
+
+| 隔离测试进程在 drain 前的操作 | 旧合同 | 增强合同 |
+| --- | --- | --- |
+| 保持所有通知原位 | 退出 0 | 退出 0 |
+| 交换同一槽位、来自相邻两轮的通知 | 退出 0 | 轮次字节断言失败 |
+| 交换同一轮、来自不同槽位的通知 | 退出 0 | 单个 lease 释放断言失败 |
+
+六个对照进程链接相同的原始静态库。交换发生在测试进程已取回的通知之间。生产实现通过了增强的断言。WSL2 Ubuntu 24.04、GCC 13.3、CMake 3.28.3、Ninja、Release 的登记合同通过 1/1。独立复核核对了登记用例及两种对照的真实退出原因。生产代码及默认构建图与 `6cb8338` 一致，沿用该提交的双平台回归和性能档案各自的采样基准。
+
+```bash
+cmake -S . -B ../goal-evidence/slot-retention/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMENET_ENABLE_EXPERIMENTAL=ON
+cmake --build ../goal-evidence/slot-retention/build --target gamenet_io_uring_contract
+ctest --test-dir ../goal-evidence/slot-retention/build --no-tests=error --timeout 12 \
+  -R '^contract\.io_engine\.test_io_uring_completion_engine$' --output-on-failure
+```
+
+登记用例的 JUnit 和编译身份存于 `../goal-evidence/slot-retention/{engine.xml,identity.sha256}`。同目录的 `controls/replay.py` 重放对照，`controls/results.json` 逐次保存源码、二进制、日志哈希和预期失败断言。
+
+**小实验**。只交换同一轮的两份已取通知，预测字节检查和 lease 检查分别会得到什么结果。
+
+<details><summary>定位提示</summary>
+
+看每轮发送前的 `bytes.fill`，再看完整身份匹配以及 `receive.notice.reset()` 前后的两个弱引用断言。
+
+</details>
+
+<details><summary>参考答案</summary>
+
+同轮字节相同，字节检查会通过。销毁被换入的通知释放了另一个操作的 lease，本操作的 lease 仍由被换出的通知持有，因此销毁后的 `receive.lease.expired()` 为假。跨轮交换则会先遇到字节错误。
+
+</details>
 
 ## 冻结版本的回归
 
