@@ -243,7 +243,9 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   before the thread pool is joined
 - `tests/contract/tcp_server/test_tcp_server_stop_multi_worker.cpp` verifies
   base-loop stop() drains multiple worker-owned connections and leaves base-loop
-  bookkeeping empty after teardown converges
+  bookkeeping empty after teardown converges. It also verifies that destruction
+  on a quiescing base retires a disconnected worker connection on its owner
+  without a late base post or worker callback exception.
 - `tests/contract/tcp_server/test_tcp_server_stop_worker_active_write_soak.cpp`
   repeats base-loop stop() while worker-owned connections have active writes and
   verifies owner-loop teardown drains before base-loop bookkeeping reaches zero
