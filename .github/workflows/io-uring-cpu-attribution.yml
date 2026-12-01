@@ -1,14 +1,14 @@
 # Copyright 2026 Yanqing Xu
 # SPDX-License-Identifier: Apache-2.0
 
-name: io_uring Hub retirement diagnosis
+name: io_uring Hub resource probe ablation
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   paired:
-    name: Native diagnostic repeat ${{ matrix.repeat }}
+    name: Native resource probe repeat ${{ matrix.repeat }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -35,25 +35,25 @@ jobs:
           ref: ${{ env.CANDIDATE }}
           path: candidate
           persist-credentials: false
-      - name: Collect paired original and symmetrically instrumented churn
+      - name: Compare 1ms and 10ms resource probes with identical runtime binaries
         shell: bash
         run: |
           set -euo pipefail
           ulimit -c 0
           python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_close_diagnose.py \
             --baseline baseline --candidate candidate \
-            --work "$RUNNER_TEMP/hub-diagnostic-work" --output "$RUNNER_TEMP/hub-diagnostic-evidence" \
+            --work "$RUNNER_TEMP/hub-probe-ablation-work" --output "$RUNNER_TEMP/hub-probe-ablation-evidence" \
             --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
       - name: Independently replay provenance, source overlay, workload and pair counts
         shell: bash
         run: |
           python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_close_diagnose.py \
-            --verify-output "$RUNNER_TEMP/hub-diagnostic-evidence" \
+            --verify-output "$RUNNER_TEMP/hub-probe-ablation-evidence" \
             --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hub-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
-          path: ${{ runner.temp }}/hub-diagnostic-evidence
+          name: hub-probe-ablation-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/hub-probe-ablation-evidence
           retention-days: 30
           if-no-files-found: error

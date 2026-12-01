@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iomanip>
@@ -122,6 +123,8 @@ struct WorkloadResult {
 
 struct Sample {
     Backend backend{Backend::Epoll};
+    std::size_t resourceProbeStride{1};
+    std::size_t resourceProbeCallsSinceSample{};
     WorkloadResult workload;
     std::uint64_t ownerCpuNanoseconds{};
     std::uint64_t rssBefore{};
@@ -561,6 +564,8 @@ WorkloadResult runWorkload(
 }
 
 void sampleProcessHighWater(Sample& sample) {
+    if (++sample.resourceProbeCallsSinceSample < sample.resourceProbeStride) return;
+    sample.resourceProbeCallsSinceSample = 0;
     sample.fdPeak = (std::max)(sample.fdPeak, openDescriptorCount());
     sample.rssPeak = (std::max)(sample.rssPeak, residentBytes());
 }
@@ -901,6 +906,7 @@ void printSample(Sample sample) {
               << "  \"schema\": \"gamenet.ioe_x10_listener_comparison.v1\",\n"
               << "  \"status\": \"ok\",\n"
               << "  \"backend\": \"" << backendName(sample.backend) << "\",\n"
+              << "  \"resource_probe_stride\": " << sample.resourceProbeStride << ",\n"
               << "  \"build_type\": \"" << GAMENET_BENCHMARK_BUILD_TYPE
               << "\",\n"
               << "  \"parameters\": {\"active_routes\": " << kActiveRoutes
@@ -1007,8 +1013,15 @@ Backend parseBackend(int argc, char* argv[]) {
     throw std::invalid_argument("backend must be epoll or io_uring");
 }
 
+std::size_t resourceProbeStride() {
+    const auto* raw = std::getenv("GAMENET_RESOURCE_PROBE_STRIDE");
+    if (raw == nullptr || std::string_view(raw) == "1") return 1;
+    if (std::string_view(raw) == "10") return 10;
+    throw std::invalid_argument("GAMENET_RESOURCE_PROBE_STRIDE must be 1 or 10");
+}
+
 int run(Backend backend) {
-    Sample sample{.backend = backend};
+    Sample sample{.backend = backend, .resourceProbeStride = resourceProbeStride()};
     sample.fdBefore = openDescriptorCount();
     sample.fdPeak = sample.fdBefore;
     sample.rssBefore = residentBytes();

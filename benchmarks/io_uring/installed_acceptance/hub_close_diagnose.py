@@ -25,16 +25,18 @@ HARNESS = HERE.parents[2]
 BASELINE = compare.BASELINE
 CANDIDATE = "4cb2da4f13b9665217fad1ec840daf1057393208"
 PAIRS = 12
-MODES = ("control", "trace")
+BUILD_MODES = ("control", "trace")
+MODES = ("control", "trace", "sparse-control", "sparse-trace")
 ARMS = ("baseline", "candidate")
-SCHEMA = "gamenet.hub-retirement-diagnosis.v1"
+SCHEMA = "gamenet.hub-retirement-probe-ablation.v1"
 OBSERVER_FILES = ("hub_diagnostic.h", "instrument_hub.py", "hub_close_diagnose.py",
                   "hub_close_compare.py", "../listener_comparison.cpp", "churn/CMakeLists.txt")
 
 
 def plan(repeat):
     for pair in range(PAIRS + 1):
-        modes = MODES if (repeat + pair // 2) % 2 else MODES[::-1]
+        offset = (repeat + pair // 2) % len(MODES)
+        modes = MODES[offset:] + MODES[:offset]
         arms = ARMS if (repeat + pair) % 2 else ARMS[::-1]
         for mode in modes:
             for arm in arms:
@@ -90,9 +92,10 @@ def summarize(root, repeat):
         metrics = compare.churn_sample(path)
         doc = cpu.read_json(path / "metrics.json")
         diagnostic = doc.get("diagnostic", {})
-        acceptance.require(diagnostic.get("enabled", False) == (mode == "trace"),
+        acceptance.require(diagnostic.get("enabled", False) == mode.endswith("trace")
+                           and doc["resource_probe_stride"] == (10 if mode.startswith("sparse-") else 1),
                            "wrong diagnostic mode")
-        if mode == "trace":
+        if mode.endswith("trace"):
             check_trace(doc)
         rows.append(dict(pair=pair, mode=mode, arm=arm, metrics=metrics))
     expected = {path_for(root, *item) for item in plan(repeat)}
@@ -164,7 +167,7 @@ def build(original, revision, mode, arm, work, root):
 
 def check_builds(root):
     core = None
-    for mode in MODES:
+    for mode in BUILD_MODES:
         for arm, revision in zip(ARMS, (BASELINE, CANDIDATE)):
             p = root / f"{mode}-{arm}"
             identity = cpu.read_json(p / "identity.json")
@@ -216,7 +219,7 @@ def collect(args):
     host = acceptance.native_host(root)
     acceptance.write_json(root / "host.json", host)
     binaries = {}
-    for mode in MODES:
+    for mode in BUILD_MODES:
         for arm, path, revision in zip(ARMS, (args.baseline, args.candidate), (BASELINE, CANDIDATE)):
             print(f"Building {mode} {arm}", flush=True)
             binaries[mode, arm] = build(path.resolve(), revision, mode, arm, work, root)
@@ -226,8 +229,10 @@ def collect(args):
         path = path_for(root, pair, mode, arm)
         path.mkdir(parents=True)
         print(f"Pair {pair:02d} {mode} {arm}", flush=True)
-        cpu.command_logged([binaries[mode, arm], "io_uring"], path / "metrics.json",
-                           path / "stderr.log", timeout=60)
+        env = {**os.environ, "GAMENET_RESOURCE_PROBE_STRIDE":
+               "10" if mode.startswith("sparse-") else "1"}
+        cpu.command_logged([binaries[mode.split("-")[-1], arm], "io_uring"], path / "metrics.json",
+                           path / "stderr.log", timeout=60, env=env)
         compare.churn_sample(path)
     result = summarize(root, args.repeat)
     acceptance.write_json(root / "summary.json", result)
