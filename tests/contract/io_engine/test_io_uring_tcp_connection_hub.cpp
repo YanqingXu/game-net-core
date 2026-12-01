@@ -327,6 +327,216 @@ void testSharedPumpIsolationGenerationAndReentrantReuse() {
     GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
 }
 
+void testReentrantCloseAfterLastClosingRouteRetires() {
+    gamenet::net::EventLoop loop;
+    auto pairA = makeTcpPair();
+    auto pairB = makeTcpPair();
+    auto pairC = makeTcpPair();
+    uring::IoUringTcpConnectionIdentity identityB{};
+    std::shared_future<uring::IoUringTcpConnectionHubConnectionStopSummary> futureC;
+    std::size_t closes = 0;
+    bool timedOut = false;
+    uring::IoUringTcpConnectionHub hub(&loop, hubOptions(), [&](const auto& summary) {
+        GAMENET_TEST_ASSERT(summary.allConnectionsStopped);
+        GAMENET_TEST_ASSERT(summary.hub.invariantFailures == 0);
+        loop.quit();
+    });
+    auto countClosed = [&] {
+        if (++closes == 3) GAMENET_TEST_ASSERT(hub.stop());
+    };
+    auto onClosed = [&](auto, auto) { countClosed(); };
+    const auto a = hub.addConnection(pairA.hub.release(),
+        [&](auto identity, auto) { GAMENET_TEST_ASSERT(hub.closeConnection(identity)); },
+        [&](auto retiredIdentity, auto) {
+            // The sole Closing route has just retired. Re-enter with both a
+            // neighboring route and a replacement generation in the freed slot.
+            GAMENET_TEST_ASSERT(hub.closeConnection(identityB));
+            const auto c = hub.addConnection(pairC.hub.release(), [](auto, auto) {}, onClosed);
+            GAMENET_TEST_ASSERT(c.result == uring::IoUringTcpHubAddResult::Accepted);
+            GAMENET_TEST_ASSERT(c.identity.slot == retiredIdentity.slot);
+            GAMENET_TEST_ASSERT(c.identity.generation != retiredIdentity.generation);
+            futureC = c.stopFuture;
+            GAMENET_TEST_ASSERT(hub.closeConnection(c.identity));
+            GAMENET_TEST_ASSERT(!hub.closeConnection(c.identity));
+            GAMENET_TEST_ASSERT(!hub.closeConnection(retiredIdentity));
+            GAMENET_TEST_ASSERT(hub.send(retiredIdentity, "late") ==
+                uring::IoUringTcpHubSendResult::StaleConnection);
+            countClosed();
+        });
+    GAMENET_TEST_ASSERT(a.result == uring::IoUringTcpHubAddResult::Accepted);
+    const auto b = hub.addConnection(pairB.hub.release(), [](auto, auto) {}, onClosed);
+    GAMENET_TEST_ASSERT(b.result == uring::IoUringTcpHubAddResult::Accepted);
+    identityB = b.identity;
+    sendByte(pairA.peer.get(), 'a');
+    loop.runAfter(2s, [&] { timedOut = true; (void)hub.stop(); loop.quit(); });
+    loop.loop();
+    GAMENET_TEST_ASSERT(!timedOut && closes == 3);
+    GAMENET_TEST_ASSERT(a.stopFuture.get().socketClosed);
+    GAMENET_TEST_ASSERT(b.stopFuture.get().socketClosed);
+    GAMENET_TEST_ASSERT(futureC.get().socketClosed);
+    const auto summary = hub.stopFuture().get();
+    GAMENET_TEST_ASSERT(summary.hub.connectionsRetired == 3);
+    GAMENET_TEST_ASSERT(summary.hub.pendingSendBytes == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.activeOperations == 0);
+}
+
+void testReentrantCloseRetiresAlreadyReadyLowerSlot() {
+    gamenet::net::EventLoop loop;
+    auto lowPair = makeTcpPair();
+    auto highPair = makeTcpPair();
+    std::shared_future<uring::IoUringTcpConnectionHubConnectionStopSummary> lowFuture;
+    std::shared_future<uring::IoUringTcpConnectionHubConnectionStopSummary> highFuture;
+    std::size_t closes = 0;
+    bool insideHighCallback = false;
+    bool closeRequested = false;
+    bool timedOut = false;
+    uring::IoUringTcpConnectionHub hub(&loop, hubOptions(), [&](const auto& summary) {
+        GAMENET_TEST_ASSERT(summary.allConnectionsStopped);
+        GAMENET_TEST_ASSERT(closes == 2);
+        loop.quit();
+    });
+    const auto low = hub.addConnection(lowPair.hub.release(),
+        [](auto, auto) { GAMENET_TEST_ASSERT(false); },
+        [&](auto, auto reason) {
+            GAMENET_TEST_ASSERT(!insideHighCallback);
+            GAMENET_TEST_ASSERT(closes == 1);
+            GAMENET_TEST_ASSERT(reason == uring::IoUringTcpHubCloseReason::Explicit);
+            GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::ready);
+            ++closes;
+        });
+    GAMENET_TEST_ASSERT(low.result == uring::IoUringTcpHubAddResult::Accepted);
+    lowFuture = low.stopFuture;
+    const auto high = hub.addConnection(highPair.hub.release(),
+        [](auto, auto) { GAMENET_TEST_ASSERT(false); },
+        [&](auto, auto reason) {
+            GAMENET_TEST_ASSERT(closes == 0);
+            GAMENET_TEST_ASSERT(reason == uring::IoUringTcpHubCloseReason::Explicit);
+            GAMENET_TEST_ASSERT(highFuture.wait_for(0s) == std::future_status::ready);
+            ++closes;
+            insideHighCallback = true;
+            GAMENET_TEST_ASSERT(hub.closeConnection(low.identity));
+            // The nested request cannot retire inside the active close callback.
+            GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::timeout);
+            GAMENET_TEST_ASSERT(closes == 1);
+            insideHighCallback = false;
+        });
+    GAMENET_TEST_ASSERT(high.result == uring::IoUringTcpHubAddResult::Accepted);
+    highFuture = high.stopFuture;
+    GAMENET_TEST_ASSERT(low.identity.slot < high.identity.slot);
+    GAMENET_TEST_ASSERT(hub.pauseRead(low.identity) ==
+        uring::IoUringTcpHubReadControlResult::Applied);
+    GAMENET_TEST_ASSERT(hub.pauseRead(high.identity) ==
+        uring::IoUringTcpHubReadControlResult::Applied);
+    loop.runEvery(1ms, [&] {
+        if (closeRequested || hub.metrics().activeOperationRoutes != 0) return;
+        closeRequested = true;
+        // Both target terminals have retired. Closing the higher slot must
+        // revisit the lower slot synchronously, without another CQE or I/O.
+        GAMENET_TEST_ASSERT(hub.closeConnection(high.identity));
+        GAMENET_TEST_ASSERT(closes == 2);
+        GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::ready);
+        GAMENET_TEST_ASSERT(highFuture.wait_for(0s) == std::future_status::ready);
+        GAMENET_TEST_ASSERT(hub.metrics().activeConnections == 0);
+        GAMENET_TEST_ASSERT(hub.stop());
+    });
+    loop.runAfter(2s, [&] { timedOut = true; (void)hub.stop(); loop.quit(); });
+    loop.loop();
+    GAMENET_TEST_ASSERT(!timedOut && closeRequested && closes == 2);
+    GAMENET_TEST_ASSERT(lowFuture.get().socketClosed);
+    GAMENET_TEST_ASSERT(highFuture.get().socketClosed);
+    const auto summary = hub.stopFuture().get();
+    GAMENET_TEST_ASSERT(summary.hub.invariantFailures == 0);
+    GAMENET_TEST_ASSERT(summary.hub.callbackFailures == 0);
+    GAMENET_TEST_ASSERT(summary.hub.connectionsRetired == 2);
+    GAMENET_TEST_ASSERT(summary.hub.socketCloseCount == 2);
+    GAMENET_TEST_ASSERT(summary.hub.activeOperationRoutes == 0);
+    GAMENET_TEST_ASSERT(summary.hub.pendingSendBytes == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.activeOperations == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.pendingCancelCompletions == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.readyNotices == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
+}
+
+void testReentrantHubStopDefersReadyLowerSlotToPumpStop() {
+    gamenet::net::EventLoop loop;
+    auto lowPair = makeTcpPair();
+    auto highPair = makeTcpPair();
+    std::shared_future<uring::IoUringTcpConnectionHubConnectionStopSummary> lowFuture;
+    std::shared_future<uring::IoUringTcpConnectionHubConnectionStopSummary> highFuture;
+    std::size_t closes = 0;
+    bool insideHighCallback = false;
+    bool closeRequested = false;
+    bool timedOut = false;
+    uring::IoUringTcpConnectionHub hub(&loop, hubOptions(), [&](const auto& summary) {
+        GAMENET_TEST_ASSERT(summary.allConnectionsStopped);
+        GAMENET_TEST_ASSERT(closes == 2);
+        GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::ready);
+        GAMENET_TEST_ASSERT(highFuture.wait_for(0s) == std::future_status::ready);
+        loop.quit();
+    });
+    const auto low = hub.addConnection(lowPair.hub.release(),
+        [](auto, auto) { GAMENET_TEST_ASSERT(false); },
+        [&](auto, auto reason) {
+            GAMENET_TEST_ASSERT(!insideHighCallback);
+            GAMENET_TEST_ASSERT(closes == 1);
+            GAMENET_TEST_ASSERT(reason == uring::IoUringTcpHubCloseReason::HubStopped);
+            GAMENET_TEST_ASSERT(hub.phase() == uring::IoUringTcpHubPhase::Stopped);
+            GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::ready);
+            GAMENET_TEST_ASSERT(hub.stopFuture().wait_for(0s) == std::future_status::timeout);
+            ++closes;
+        });
+    GAMENET_TEST_ASSERT(low.result == uring::IoUringTcpHubAddResult::Accepted);
+    lowFuture = low.stopFuture;
+    const auto high = hub.addConnection(highPair.hub.release(),
+        [](auto, auto) { GAMENET_TEST_ASSERT(false); },
+        [&](auto, auto reason) {
+            GAMENET_TEST_ASSERT(closes == 0);
+            GAMENET_TEST_ASSERT(reason == uring::IoUringTcpHubCloseReason::Explicit);
+            GAMENET_TEST_ASSERT(highFuture.wait_for(0s) == std::future_status::ready);
+            ++closes;
+            insideHighCallback = true;
+            GAMENET_TEST_ASSERT(hub.stop());
+            GAMENET_TEST_ASSERT(hub.phase() == uring::IoUringTcpHubPhase::Quiescing);
+            GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::timeout);
+            GAMENET_TEST_ASSERT(closes == 1);
+            insideHighCallback = false;
+        });
+    GAMENET_TEST_ASSERT(high.result == uring::IoUringTcpHubAddResult::Accepted);
+    highFuture = high.stopFuture;
+    GAMENET_TEST_ASSERT(low.identity.slot < high.identity.slot);
+    GAMENET_TEST_ASSERT(hub.pauseRead(low.identity) ==
+        uring::IoUringTcpHubReadControlResult::Applied);
+    GAMENET_TEST_ASSERT(hub.pauseRead(high.identity) ==
+        uring::IoUringTcpHubReadControlResult::Applied);
+    loop.runEvery(1ms, [&] {
+        if (closeRequested || hub.metrics().activeOperationRoutes != 0) return;
+        closeRequested = true;
+        GAMENET_TEST_ASSERT(hub.closeConnection(high.identity));
+        // Aggregate stop supersedes normal retirement even though the lower
+        // route has no active targets. Only the Pump-stopped path may release it.
+        GAMENET_TEST_ASSERT(closes == 1);
+        GAMENET_TEST_ASSERT(hub.phase() == uring::IoUringTcpHubPhase::Quiescing);
+        GAMENET_TEST_ASSERT(lowFuture.wait_for(0s) == std::future_status::timeout);
+    });
+    loop.runAfter(2s, [&] { timedOut = true; (void)hub.stop(); loop.quit(); });
+    loop.loop();
+    GAMENET_TEST_ASSERT(!timedOut && closeRequested && closes == 2);
+    GAMENET_TEST_ASSERT(lowFuture.get().socketClosed);
+    GAMENET_TEST_ASSERT(highFuture.get().socketClosed);
+    const auto summary = hub.stopFuture().get();
+    GAMENET_TEST_ASSERT(summary.hub.invariantFailures == 0);
+    GAMENET_TEST_ASSERT(summary.hub.callbackFailures == 0);
+    GAMENET_TEST_ASSERT(summary.hub.connectionsRetired == 2);
+    GAMENET_TEST_ASSERT(summary.hub.socketCloseCount == 2);
+    GAMENET_TEST_ASSERT(summary.hub.activeOperationRoutes == 0);
+    GAMENET_TEST_ASSERT(summary.hub.pendingSendBytes == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.activeOperations == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.pendingCancelCompletions == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.readyNotices == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
+}
+
 void testCapacityForeignMutationAndAggregateEventLoopQuit() {
     gamenet::net::EventLoop loop;
     auto pairA = makeTcpPair();
@@ -438,6 +648,9 @@ void testCapacityForeignMutationAndAggregateEventLoopQuit() {
 
 int main() {
     testSharedPumpIsolationGenerationAndReentrantReuse();
+    testReentrantCloseAfterLastClosingRouteRetires();
+    testReentrantCloseRetiresAlreadyReadyLowerSlot();
+    testReentrantHubStopDefersReadyLowerSlotToPumpStop();
     testCapacityForeignMutationAndAggregateEventLoopQuit();
     return 0;
 }
