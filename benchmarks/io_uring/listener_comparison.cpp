@@ -14,7 +14,9 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sched.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -102,14 +104,17 @@ struct SharedObservation {
     std::atomic<std::size_t> closeCompletions{0};
     std::atomic<std::size_t> capacityRejections{0};
     std::atomic<bool> loadDone{false};
+    std::array<std::atomic<std::int64_t>, kChurnWaves> waveRetiredNs{};
 };
 
 struct WorkloadResult {
     std::vector<std::uint64_t> connectLatencyUs;
     std::vector<std::uint64_t> echoLatencyUs;
     std::vector<double> recoveryMilliseconds;
+    std::array<double, kChurnWaves> retirementMicroseconds{};
     double connectElapsedSeconds{};
     double echoElapsedSeconds{};
+    double wallElapsedSeconds{};
     std::size_t connectCompletions{};
     std::size_t roundTripCompletions{};
 };
@@ -117,6 +122,7 @@ struct WorkloadResult {
 struct Sample {
     Backend backend{Backend::Epoll};
     WorkloadResult workload;
+    std::uint64_t ownerCpuNanoseconds{};
     std::uint64_t rssBefore{};
     std::uint64_t rssPeak{};
     std::uint64_t rssAfter{};
@@ -142,6 +148,55 @@ struct Sample {
     std::optional<std::size_t> finalEngineOwnedBytes;
     bool listenerClosed{};
 };
+
+std::int64_t steadyNanoseconds() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now().time_since_epoch()).count();
+}
+
+void observeRouteClosed(SharedObservation& observation) {
+    observation.activeRoutes.fetch_sub(1, std::memory_order_relaxed);
+    const auto closed = observation.closeCompletions.fetch_add(
+        1, std::memory_order_relaxed) + 1;
+    if (closed <= kChurnWaves * kReplacementsPerWave &&
+        closed % kReplacementsPerWave == 0) {
+        observation.waveRetiredNs[closed / kReplacementsPerWave - 1].store(
+            steadyNanoseconds(), std::memory_order_release);
+    }
+}
+
+std::array<int, 2> benchmarkCpus() {
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (::sched_getaffinity(0, sizeof(allowed), &allowed) != 0 ||
+        CPU_COUNT(&allowed) != 2) {
+        throw std::runtime_error("churn benchmark requires a two-CPU affinity mask");
+    }
+    std::array<int, 2> cpus{};
+    std::size_t index = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &allowed)) cpus[index++] = cpu;
+    }
+    return cpus;
+}
+
+void pinBenchmarkThread(int cpu) {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    CPU_SET(cpu, &mask);
+    if (::sched_setaffinity(0, sizeof(mask), &mask) != 0) {
+        throw std::runtime_error("cannot pin churn benchmark thread");
+    }
+}
+
+std::uint64_t threadCpuNanoseconds() {
+    timespec sample{};
+    if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &sample) != 0) {
+        throw std::runtime_error("cannot sample owner thread CPU clock");
+    }
+    return static_cast<std::uint64_t>(sample.tv_sec) * 1'000'000'000U +
+        static_cast<std::uint64_t>(sample.tv_nsec);
+}
 
 void updateMaximum(std::atomic<std::size_t>& target, std::size_t value) {
     auto current = target.load(std::memory_order_relaxed);
@@ -405,6 +460,7 @@ void runEchoRounds(
 WorkloadResult runWorkload(
     sockaddr_in address,
     SharedObservation& observation) {
+    const auto workloadStarted = Clock::now();
     WorkloadResult result;
     result.connectLatencyUs.reserve(kExpectedConnects);
     result.echoLatencyUs.reserve(kExpectedRoundTrips);
@@ -442,6 +498,7 @@ WorkloadResult runWorkload(
         waitForPeerClose(overflow);
 
         const auto first = wave * kReplacementsPerWave;
+        const auto retirementStarted = steadyNanoseconds();
         for (std::size_t index = first;
              index < first + kReplacementsPerWave;
              ++index) {
@@ -449,10 +506,17 @@ WorkloadResult runWorkload(
         }
         waitUntil(
             [&] {
-                return observation.activeRoutes.load(std::memory_order_relaxed) ==
+                return observation.waveRetiredNs[wave].load(std::memory_order_acquire) != 0 &&
+                    observation.activeRoutes.load(std::memory_order_relaxed) ==
                     kActiveRoutes - kReplacementsPerWave;
             },
             "route retirement");
+        const auto retiredAt = observation.waveRetiredNs[wave].load(std::memory_order_acquire);
+        if (retiredAt <= retirementStarted) {
+            throw std::logic_error("route retirement did not follow its wave");
+        }
+        result.retirementMicroseconds[wave] =
+            static_cast<double>(retiredAt - retirementStarted) / 1'000.0;
         for (std::size_t index = first;
              index < first + kReplacementsPerWave;
              ++index) {
@@ -483,6 +547,7 @@ WorkloadResult runWorkload(
                     kExpectedAdmittedConnections;
         },
         "final route retirement");
+    result.wallElapsedSeconds = std::chrono::duration<double>(Clock::now() - workloadStarted).count();
     return result;
 }
 
@@ -526,10 +591,7 @@ void runEpollSample(Sample& sample) {
                     1U;
                 updateMaximum(observation.maxActiveRoutes, active);
             } else {
-                observation.activeRoutes.fetch_sub(1, std::memory_order_relaxed);
-                observation.closeCompletions.fetch_add(
-                    1,
-                    std::memory_order_relaxed);
+                observeRouteClosed(observation);
             }
         });
     server.setMessageCallback(
@@ -632,6 +694,8 @@ uring::IoUringTcpConnectionHubOptions hubOptions() {
 }
 
 void runIoUringSample(Sample& sample) {
+    const auto cpus = benchmarkCpus();
+    pinBenchmarkThread(cpus[0]);
     SharedObservation observation;
     std::exception_ptr workerFailure;
     gamenet::net::EventLoop loop;
@@ -665,12 +729,7 @@ void runIoUringSample(Sample& sample) {
             .closeConsumer =
                 [&](uring::IoUringTcpConnectionIdentity,
                     uring::IoUringTcpHubCloseReason) {
-                    observation.activeRoutes.fetch_sub(
-                        1,
-                        std::memory_order_relaxed);
-                    observation.closeCompletions.fetch_add(
-                        1,
-                        std::memory_order_relaxed);
+                    observeRouteClosed(observation);
                 },
         };
     });
@@ -678,8 +737,10 @@ void runIoUringSample(Sample& sample) {
         throw std::runtime_error("io_uring listener admission failed");
     }
 
+    const auto ownerCpuStarted = threadCpuNanoseconds();
     std::thread worker([&] {
         try {
+            pinBenchmarkThread(cpus[1]);
             sample.workload = runWorkload(address, observation);
         } catch (...) {
             workerFailure = std::current_exception();
@@ -743,6 +804,7 @@ void runIoUringSample(Sample& sample) {
     loop.loop();
     loop.cancel(monitor);
     if (worker.joinable()) worker.join();
+    sample.ownerCpuNanoseconds = threadCpuNanoseconds() - ownerCpuStarted;
     if (timedOut) throw std::runtime_error("io_uring listener sample timed out");
     if (workerFailure) std::rethrow_exception(workerFailure);
     if (!stopSummary.has_value() || !stopSummary->listener.has_value()) {
@@ -766,6 +828,8 @@ void runIoUringSample(Sample& sample) {
         summary.pump.engine.sqFullRejections != 0 ||
         summary.pump.engine.operationLimitRejections != 0 ||
         summary.pump.engine.byteLimitRejections != 0 ||
+        summary.pump.engine.pendingSubmissions != 0 ||
+        summary.pump.engine.pendingCancelCompletions != 0 ||
         summary.pump.engine.crossDomainFallbacks != 0) {
         throw std::runtime_error("io_uring listener summary is inconsistent");
     }
@@ -850,6 +914,14 @@ void printSample(Sample sample) {
               << "    \"connects_per_second\": " << connectsPerSecond << ",\n"
               << "    \"round_trips_per_second\": " << roundTripsPerSecond
               << ",\n"
+              << "    \"owner_cpu_ns\": " << sample.ownerCpuNanoseconds << ",\n"
+              << "    \"workload_wall_seconds\": " << sample.workload.wallElapsedSeconds << ",\n"
+              << "    \"route_retirement_us\": [";
+    for (std::size_t wave = 0; wave < sample.workload.retirementMicroseconds.size(); ++wave) {
+        if (wave != 0) std::cout << ", ";
+        std::cout << sample.workload.retirementMicroseconds[wave];
+    }
+    std::cout << "],\n"
               << "    \"throughput_mib_per_second\": "
               << throughputMiBPerSecond << ",\n"
               << "    \"p50_latency_us\": "
