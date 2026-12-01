@@ -5,12 +5,19 @@ name: io_uring Hub close scan native A/B
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: collect
+        options: [collect, reanalyze]
+        description: Collect a fresh A/B or reanalyze all pairs from run 46574957916
 
 permissions:
   contents: read
 
 jobs:
   paired:
+    if: inputs.mode == 'collect'
     name: Native Linux paired repeat ${{ matrix.repeat }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -64,5 +71,50 @@ jobs:
         with:
           name: hub-close-native-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
           path: ${{ runner.temp }}/hub-close-evidence
+          retention-days: 30
+          if-no-files-found: error
+
+  reanalyze:
+    if: inputs.mode == 'reanalyze'
+    name: Reanalyze archived native repeat ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    env:
+      ORIGINAL_HARNESS: 59b580aba39d6fcbc1c81f53763465a75f1eab83
+      CANDIDATE: 4cb2da4f13b9665217fad1ec840daf1057393208
+      REPEAT: ${{ matrix.repeat }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the immutable raw A/B artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: hub-close-native-46574957916-1-repeat-${{ matrix.repeat }}
+          run-id: '46574957916'
+          github-token: ${{ github.token }}
+          path: raw
+      - name: Validate the original archive and recompute every scored pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir corrected
+          python3 -B benchmarks/io_uring/installed_acceptance/hub_close_compare.py \
+            --verify-output raw --reanalyze-summary "corrected/repeat-$REPEAT.json" \
+            --expected-candidate "$CANDIDATE" --expected-harness "$ORIGINAL_HARNESS" --repeat "$REPEAT"
+          sha256sum "corrected/repeat-$REPEAT.json"
+      - name: Publish the corrected summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-close-corrected-${{ github.run_id }}-repeat-${{ matrix.repeat }}
+          path: corrected
           retention-days: 30
           if-no-files-found: error

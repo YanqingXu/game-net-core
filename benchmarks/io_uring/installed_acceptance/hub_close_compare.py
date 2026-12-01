@@ -30,6 +30,7 @@ import validate_ioe_x10_listener_comparison as listener
 
 SCHEMA = "gamenet.installed-io-uring-hub-close-scan.v1"
 BASELINE = "f016487e2b100e76d0c157e295bb7c26f60056ab"
+ORIGINAL_HARNESS = "59b580aba39d6fcbc1c81f53763465a75f1eab83"
 HUB = "src/experimental/io_uring/IoUringTcpConnectionHub.cc"
 HUB_BLOBS = {
     "baseline": "95cf9d4073faccebf63978d8442c47ce1a7abb58",
@@ -80,7 +81,8 @@ def trial_path(root, case, pair, arm):
     return root / "trials" / case / f"{pair:02d}-{arm}"
 
 
-def paired_interval(deltas):
+def paired_interval(deltas, pair_count):
+    acceptance.require(len(deltas) == pair_count, "incomplete paired samples")
     rng = random.Random(20261201)
     resampled = sorted(statistics.median(rng.choices(deltas, k=len(deltas))) for _ in range(10000))
     return {
@@ -176,8 +178,8 @@ def summarize(root, cpus, repeat):
                 values = {row["arm"]: row["metrics"][metric] for row in rows
                           if row["case"] == case and row["pair"] == pair}
                 before, after = values["baseline"], values["candidate"]
-            deltas.append(100 * (after / before - 1) if case != "timer" else after - before)
-            effects[case][metric] = paired_interval(deltas)
+                deltas.append(100 * (after / before - 1) if case != "timer" else after - before)
+            effects[case][metric] = paired_interval(deltas, PAIRS[case])
     reports = {label: contracts(root / label / "build/contracts.xml")
                for label in (*ARMS, "sanitizers")}
     return dict(medians=medians, effects=effects, trials=rows, contracts=reports)
@@ -342,7 +344,25 @@ def verify(args):
                        and host["cpu_topology"][0] != host["cpu_topology"][1], "CPU affinity mismatch")
     check_builds(root, manifest["install_prefixes"])
     result = summarize(root, cpus, args.repeat)
-    acceptance.require(result == cpu.read_json(root / "summary.json"), "independent replay mismatch")
+    recorded = cpu.read_json(root / "summary.json")
+    if args.reanalyze_summary is None:
+        acceptance.require(result == recorded, "independent replay mismatch")
+        return result
+
+    # The original collector stored one final delta for each metric. Bind the
+    # correction to that exact archive and preserve its validation manifest.
+    legacy_effects = {
+        case: {name: paired_interval(stat["pair_deltas"][-1:], 1)
+               for name, stat in metrics.items()}
+        for case, metrics in result["effects"].items()
+    }
+    acceptance.require(args.expected_harness == ORIGINAL_HARNESS
+                       and {**result, "effects": legacy_effects} == recorded,
+                       "archive does not match the original one-pair summary")
+    output = args.reanalyze_summary.resolve()
+    acceptance.require(not output.is_relative_to(root), "reanalyzed summary must be outside raw evidence")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    acceptance.write_json(output, result)
     return result
 
 
@@ -352,11 +372,15 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--expected-candidate", required=True)
     parser.add_argument("--expected-harness", required=True)
+    parser.add_argument("--reanalyze-summary", type=Path,
+                        help="verify the immutable original archive and write its corrected summary")
     parser.add_argument("--repeat", type=int, choices=(1, 2), required=True)
     args = parser.parse_args()
     if args.verify_output:
         result = verify(args)
         print("Independent replay passed for source, installed archives, contracts, metrics and hashes")
+        if args.reanalyze_summary is not None:
+            print("Recomputed with 12 steady, 12 churn and 8 timer scored pairs")
     else:
         if not all((args.baseline, args.candidate, args.work, args.output)):
             parser.error("collection requires baseline, candidate, work and output")
