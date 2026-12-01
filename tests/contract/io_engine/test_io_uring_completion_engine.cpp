@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -28,7 +29,6 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -416,29 +416,35 @@ void testFullTableReuseRetainsTakenNoticePayloadAndLease() {
         ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair.data()) == 0);
     OwnedFd reader(pair[0]);
     OwnedFd writer(pair[1]);
-    std::array<uring::IoUringOperationIdentity, 4> previous{};
-    std::vector<uring::IoUringCompletionNotice> retained;
-    std::vector<std::weak_ptr<int>> leases;
-
-    for (int round = 0; round < 16; ++round) {
-        std::array<uring::IoUringOperationIdentity, 4> current{};
+    struct Receive {
+        uring::IoUringOperationIdentity identity;
+        std::weak_ptr<int> lease;
+        std::optional<uring::IoUringCompletionNotice> notice;
+    };
+    constexpr std::string_view markers = "abcdefghijklmnop";
+    std::array<std::array<Receive, 4>, markers.size()> rounds{};
+    for (std::size_t round = 0; round < rounds.size(); ++round) {
+        auto& current = rounds[round];
         for (std::size_t index = 0; index < current.size(); ++index) {
-            auto lease = std::make_shared<int>(round);
-            leases.push_back(lease);
+            auto lease = std::make_shared<int>(0);
             const auto submitted = engine.enqueueRecv(reader.get(), 1, lease);
             GAMENET_TEST_ASSERT(submitted.result == uring::IoUringSubmissionResult::Accepted);
-            current[index] = submitted.identity;
+            current[index].identity = submitted.identity;
+            current[index].lease = lease;
             for (std::size_t earlier = 0; earlier < index; ++earlier) {
-                GAMENET_TEST_ASSERT(current[earlier].slot != current[index].slot);
+                GAMENET_TEST_ASSERT(current[earlier].identity.slot != submitted.identity.slot);
             }
         }
-        for (const auto old : previous) {
-            if (old.valid()) {
-                GAMENET_TEST_ASSERT(engine.cancel(old) == uring::IoUringCancelResult::RejectedInvalid);
+        if (round > 0) {
+            for (const auto& old : rounds[round - 1]) {
+                GAMENET_TEST_ASSERT(engine.cancel(old.identity) ==
+                                    uring::IoUringCancelResult::RejectedInvalid);
             }
         }
         GAMENET_TEST_ASSERT(engine.flush().nativeError == 0);
-        GAMENET_TEST_ASSERT(::send(writer.get(), "qqqq", 4, MSG_NOSIGNAL) == 4);
+        std::array<char, 4> bytes{};
+        bytes.fill(markers[round]);
+        GAMENET_TEST_ASSERT(::send(writer.get(), bytes.data(), bytes.size(), MSG_NOSIGNAL) == 4);
         const auto deadline = std::chrono::steady_clock::now() + 2s;
         while (engine.metrics().readyNotices != 4 &&
                std::chrono::steady_clock::now() < deadline) {
@@ -452,19 +458,27 @@ void testFullTableReuseRetainsTakenNoticePayloadAndLease() {
         for (std::size_t index = 0; index < current.size(); ++index) {
             auto notice = engine.takeNextNotice();
             GAMENET_TEST_ASSERT(notice.has_value());
-            retained.push_back(std::move(*notice));
+            const auto entry = std::find_if(current.begin(), current.end(), [&](const Receive& receive) {
+                return receive.identity == notice->identity();
+            });
+            GAMENET_TEST_ASSERT(entry != current.end() && !entry->notice);
+            entry->notice = std::move(notice);
         }
         GAMENET_TEST_ASSERT(!engine.takeNextNotice());
-        previous = current;
     }
     GAMENET_TEST_ASSERT(engine.shutdown(0ms) == uring::IoUringShutdownResult::Drained);
-    GAMENET_TEST_ASSERT(engine.metrics().ownedBytes == 0);
-    for (std::size_t index = 0; index < retained.size(); ++index) {
-        GAMENET_TEST_ASSERT(retained[index].payload() == "q");
-        GAMENET_TEST_ASSERT(!leases[index].expired());
+    const auto drained = engine.metrics();
+    GAMENET_TEST_ASSERT(drained.activeOperations == 0 && drained.pendingSubmissions == 0);
+    GAMENET_TEST_ASSERT(drained.pendingCancelCompletions == 0 && drained.readyNotices == 0);
+    GAMENET_TEST_ASSERT(drained.ownedBytes == 0);
+    for (std::size_t round = 0; round < rounds.size(); ++round) {
+        for (auto& receive : rounds[round]) {
+            GAMENET_TEST_ASSERT(receive.notice->payload() == markers.substr(round, 1));
+            GAMENET_TEST_ASSERT(!receive.lease.expired());
+            receive.notice.reset();
+            GAMENET_TEST_ASSERT(receive.lease.expired());
+        }
     }
-    retained.clear();
-    for (const auto& lease : leases) GAMENET_TEST_ASSERT(lease.expired());
 }
 
 void testCancelLeaseAndFinalDrain() {
