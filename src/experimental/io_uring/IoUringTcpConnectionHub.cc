@@ -1176,6 +1176,7 @@ private:
         const bool preservingGracefulReason =
             route.phase == RoutePhase::GracefulDraining;
         route.phase = RoutePhase::Closing;
+        ++closingRoutes_;
         if (!preservingGracefulReason) route.closeReason = reason;
         route.closeNativeError = nativeError;
         route.readDesired = false;
@@ -1839,12 +1840,13 @@ private:
 
     void finalizeReadyRoutes() {
         if (consumerDepth_ != 0 || finalizing_ ||
-            phase_ != IoUringTcpHubPhase::Running) {
+            phase_ != IoUringTcpHubPhase::Running || closingRoutes_ == 0) {
             return;
         }
         finalizing_ = true;
         bool progress = true;
-        while (progress && phase_ == IoUringTcpHubPhase::Running) {
+        while (progress && phase_ == IoUringTcpHubPhase::Running &&
+               closingRoutes_ != 0) {
             progress = false;
             for (std::size_t index = 0; index < slots_.size(); ++index) {
                 auto* route = slots_[index].route.get();
@@ -1855,7 +1857,12 @@ private:
                 }
                 finalizeRoute(index);
                 progress = true;
-                if (phase_ != IoUringTcpHubPhase::Running) break;
+                // Re-read after callbacks: they may close another route or
+                // start aggregate stop while this scan is active.
+                if (phase_ != IoUringTcpHubPhase::Running ||
+                    closingRoutes_ == 0) {
+                    break;
+                }
             }
         }
         finalizing_ = false;
@@ -1864,6 +1871,9 @@ private:
     void finalizeRoute(std::size_t index) {
         auto route = std::move(slots_[index].route);
         if (!route) return;
+        // Retire before callbacks: they may reuse this slot and close a new
+        // generation (or a neighboring route) while finalizing_ is still set.
+        --closingRoutes_;
         discardAllSendSegments(*route);
         route->socket.close();
         ++metrics_.socketCloseCount;
@@ -2064,6 +2074,7 @@ private:
     std::size_t activeReceives_{};
     std::size_t activeSends_{};
     std::size_t pendingSendBytes_{};
+    std::size_t closingRoutes_{};
     std::size_t consumerDepth_{};
     bool maintenanceAttached_{false};
     bool finalizing_{false};
