@@ -88,3 +88,7 @@ The [Send storage probe and paired measurements](benchmark_results/2026-12-12-ur
 cover immediate submissions, queued output, segmented sends and byte-budget
 rejection. Build `gamenet_io_uring_send_storage_probe` explicitly for counts.
 Use the uninstrumented shared-Hub benchmark for timing.
+
+The [native Linux follow-up](benchmark_results/2026-12-12-uring-send-native/README.md)
+compares both installed packages across 48 pairs per workload. It includes
+the slowest retirement wave, capacity recovery and churn latency outliers.

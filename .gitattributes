@@ -1,5 +1,7 @@
 docs/development/benchmark_results/2026-08-22-ioe-x10-f5d39b8/*.json text eol=lf
 docs/development/benchmark_results/2026-10-13-local-hp0-41ba8f4/*.json text eol=lf
 docs/development/benchmark_results/2026-10-13-local-hp0-41ba8f4/*.zip -text
+docs/development/benchmark_results/2026-12-12-uring-send-native/**/*.json text eol=lf
+docs/development/benchmark_results/2026-12-12-uring-send-native/**/*.csv text eol=lf
 tests/fuzz/corpus/hp1_packet_framer_view/* binary
 third_party/kcp/* -text

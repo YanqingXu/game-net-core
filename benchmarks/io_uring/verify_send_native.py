@@ -9,7 +9,6 @@ import csv
 import json
 import os
 from pathlib import Path
-import resource
 import shutil
 from statistics import median
 import subprocess
@@ -123,6 +122,8 @@ def build(source, arm, work, root, flags, probe):
 
 
 def measure(root, binaries, host, repeat, write):
+    import resource
+
     pinned = set(host["pinned_cpus"])
     os.sched_setaffinity(0, pinned)
     order = []

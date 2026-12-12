@@ -1,0 +1,53 @@
+{
+  "available_cpus": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "ci_run_attempt": "1",
+  "ci_run_id": "48984120956",
+  "cmake": "cmake version 3.31.6",
+  "compiler": "c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+  "cpu_topology": [
+    [
+      "0",
+      "0"
+    ],
+    [
+      "0",
+      "1"
+    ]
+  ],
+  "distribution": {
+    "BUG_REPORT_URL": "https://bugs.launchpad.net/ubuntu/",
+    "HOME_URL": "https://www.ubuntu.com/",
+    "ID": "ubuntu",
+    "ID_LIKE": "debian",
+    "LOGO": "ubuntu-logo",
+    "NAME": "Ubuntu",
+    "PRETTY_NAME": "Ubuntu 24.04.5 LTS",
+    "PRIVACY_POLICY_URL": "https://www.ubuntu.com/legal/terms-and-policies/privacy-policy",
+    "SUPPORT_URL": "https://help.ubuntu.com/",
+    "UBUNTU_CODENAME": "noble",
+    "VERSION": "24.04.5 LTS (Noble Numbat)",
+    "VERSION_CODENAME": "noble",
+    "VERSION_ID": "24.04"
+  },
+  "kernel": "7.0.0-1018-aws",
+  "pinned_cpus": [
+    0,
+    1
+  ],
+  "proc_osrelease": "7.0.0-1018-aws",
+  "proc_version": "Linux version 7.0.0-1018-aws (buildd@lcy02-amd64-118) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026",
+  "system": "Linux",
+  "tcp_wmem": [
+    "4096",
+    "16384",
+    "4194304"
+  ],
+  "wsl_environment": [],
+  "wsl_runtime_paths": []
+}
