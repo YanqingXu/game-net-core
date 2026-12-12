@@ -794,6 +794,10 @@ For lifecycle-sensitive modules, tests should include:
   cross-domain handoffs, P50/P99/P999, maximum queue age, RSS, overload
   recovery, and shutdown convergence; an unavailable counter is `null` with a
   non-empty reason and must never be represented by a synthetic zero
+- HP0 Linux observer tests distinguish actual zero from unavailable, failed
+  and multiplexed events. Verify allocation deltas on main and worker
+  threads and preserve exact child stdout and exit failure. Test doubles
+  must remain isolated from evidence collection.
 - fixed-lab hot-path evidence is native Linux/epoll or native Windows/IOCP,
   uses a named self-hosted runner, fixed CPU affinity/frequency policy,
   Release build and compiler identity, and rejects WSL, dirty worktrees,

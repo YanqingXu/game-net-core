@@ -365,7 +365,15 @@ def metric_record(document: dict[str, Any], specification: dict[str, Any], label
     }
 
 
-def load_observation(path: Path) -> dict[str, int | float | None]:
+class Observation(dict[str, int | float | None]):
+    """Keep the cost mapping API and carry optional per-counter diagnostics."""
+
+    def __init__(self, costs: dict[str, int | float | None], unavailable: dict[str, str]):
+        super().__init__(costs)
+        self.unavailable = unavailable
+
+
+def load_observation(path: Path) -> Observation:
     def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -388,4 +396,9 @@ def load_observation(path: Path) -> dict[str, int | float | None]:
             finite_number(value, f"observer cost {key}")
             require(value >= 0, f"observer cost {key} must be non-negative")
         normalized[key] = value
-    return normalized
+    reasons = document.get("unavailable", {})
+    require(isinstance(reasons, dict), "observer unavailable reasons must be an object")
+    for key, reason in reasons.items():
+        require(key in normalized and normalized[key] is None, f"unexpected observer reason for {key}")
+        require(isinstance(reason, str) and reason.strip(), f"empty observer reason for {key}")
+    return Observation(normalized, reasons)

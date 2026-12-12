@@ -63,6 +63,23 @@ intent change and cannot occur inside a performance comparison.
   never promotion eligible. `fixed-lab` evidence fails closed on any such
   limitation or on a missing required cost.
 
+## Linux development observer
+
+Only an explicitly instrumented benchmark build may count successful C++
+allocation calls from its executables and static objects. Count throwing,
+nothrow, array and aligned forms across threads. Shared-library internals,
+inlined calls and direct C allocation are outside this metric. An uninstrumented
+child has no allocation observation. A normal exit reporting zero is distinct.
+
+The observer owns its child, event descriptors and allocation pipe until
+reap. It measures user-mode cycles, instructions and LLC read misses from exec
+through exit, including inherited thread activity. Each event must have run
+for its full enabled interval. Unavailable or partial observations carry a
+reason alongside a null cost. The runner preserves that reason for missing
+costs and the validator checks it against the original observation. Forward
+child output unchanged and propagate failure. Instrumentation is absent from
+ordinary builds, installed components and runtime APIs.
+
 ## Threading And Ownership
 
 - The Python suite process owns configuration, child processes, raw files, and
@@ -133,6 +150,9 @@ intent change and cannot occur inside a performance comparison.
 - `tools/validate_hot_path_cost.py` independently validates the manifest,
   inventory, raw files, hashes, platform identity, sample counts, parameter
   stability, cost availability, and child semantic invariants.
+
+- `tests/cmake/test_linux_hot_path_observer.py` checks the Linux observer
+  contract, including unsuccessful children and unavailable counters.
 
 ## Non-Goals
 

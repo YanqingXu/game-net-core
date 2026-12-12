@@ -88,6 +88,68 @@ scenario's preregistered `required_costs` remains `null`. Linux observers may
 use `perf stat` plus allocation/copy probes. Windows observers may use the
 reviewed PMC/ETW equivalent. Observer executable hashes are part of the ledger.
 
+## Linux development observer (P0-1)
+
+This opt-in executable implements four costs for the six registered scenarios.
+Use Linux LP64, GCC or Clang, a GNU-compatible linker with `--wrap`, static
+project libraries, and Python 3.10 or newer. The lifetime test uses Linux
+pidfds. The observer and fixtures are absent from ordinary builds and installs.
+Start from a clean checkout. Use a fresh results directory outside the tree
+or under ignored `out/`. The capacity case opens 10,000 loopback connections,
+so allow enough descriptors for both endpoints in this shell.
+
+```bash
+cmake -S . -B out/hp0-linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGAMENET_BUILD_TESTING=OFF -DGAMENET_BUILD_BENCHMARKS=ON \
+  -DGAMENET_ENABLE_EXPERIMENTAL=OFF -DGAMENET_ENABLE_HP0_LINUX_OBSERVER=ON
+cmake --build out/hp0-linux --target gamenet_hot_path_benchmark \
+  gamenet_hp0_observer_fixtures --parallel 4
+bin="$PWD/out/hp0-linux/benchmarks"
+python3 tests/cmake/test_linux_hot_path_observer.py "$bin"
+host=(--native-runner)
+if grep -qi microsoft /proc/sys/kernel/osrelease; then host=(--wsl); fi
+python3 -B tools/run_hot_path_cost.py \
+  --core-executable "$bin/gamenet_core_benchmark" \
+  --phase4-executable "$bin/gamenet_phase4_benchmark" \
+  --capacity-executable "$bin/gamenet_capacity_profile" \
+  --queued-executable "$bin/gamenet_multi_io_queued_benchmark" \
+  --observer-command "$bin/gamenet_linux_hot_path_observer" \
+  --output-root out/hp0-observed --platform linux --backend epoll \
+  --build-type Release --commit-sha "$(git rev-parse HEAD)" --working-tree clean \
+  --evidence-class development "${host[@]}" --runner-id local-development \
+  --cpu-model "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)" \
+  --cpu-affinity "$(taskset -pc $$ | cut -d: -f2)" --frequency-policy unmanaged \
+  --compiler "$(c++ --version | head -1)" --command-context hp0-linux --samples 10
+python3 -B tools/validate_hot_path_cost.py --input out/hp0-observed/hot-path-cost.json
+```
+
+- The parent attaches three independent [perf events](https://man7.org/linux/man-pages/man2/perf_event_open.2.html)
+  before releasing the child. They count user-mode CPU cycles, retired
+  instructions and LLC read misses from exec to exit across inherited threads.
+  Kernel and hypervisor execution are excluded. Unsupported events, denied
+  access, short reads, zero running time and partial scheduling yield `null`.
+  Counts are never scaled. The optional `unavailable` map in the observation
+  carries a nonempty reason for each missing probe result. The ledger keeps
+  those reasons unless a child supplies the cost itself. Validation checks
+  them against the hashed observation. Earlier observers without this map
+  remain supported.
+- `allocations` counts successful calls to the eight scalar/array, aligned and
+  nothrow C++ allocation entry points referenced by benchmark objects and
+  linked static archives. It includes startup and shutdown through the probe's
+  exit report. Direct C allocation, inlined calls and allocations internal to
+  shared libraries are outside the count. An inherited pipe carries one count
+  per process. A missing, short or duplicate report never becomes a zero.
+- The shared atomic increment and the reporting code have a measurement cost.
+  Compare like-for-like instrumented builds only. Use a separate build with
+  the observer disabled for uninstrumented timings. The synthetic perf reader
+  is linked only into a contract fixture. Never pass that fixture to the runner.
+
+A development ledger can validate with unavailable counters. Hardware support
+and permissions must be verified on the intended native runner. Even with all
+four counters available, fourteen other required measurements per round
+remain across the six scenarios. The fixed-lab preflight and promotion
+requirements below are unchanged.
+
 ## Laboratory preflight
 
 `tools/preflight_hot_path_cost.py` checks readiness before ten-sample collection.
