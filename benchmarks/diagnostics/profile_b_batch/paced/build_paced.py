@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 here = Path(__file__).resolve().parent
-cache_study = sys.argv[-1] == "--cache"
+pinned = sys.argv[-1] == "--affinity"
+cache_study = pinned or sys.argv[-1] == "--cache"
 build, previous, dest = (Path(arg).resolve() for arg in sys.argv[1:4])
 dest.mkdir()
 target = "gamenet_multi_io_queued_benchmark"
@@ -79,6 +80,22 @@ if digest(fixed) != "435e565a9d0f177c3be20b78ee9cac008ad54fc6f6e583b15a5a0fe18df
     raise ValueError("fixed candidate drift")
 candidate = dest / "on_demand.cc"
 replace_owner(fixed, candidate)
+if pinned:
+    client_flags.append("-DSTUDY_PINNED")
+    # Keep the contract binary unpinned. Only the timed copy needs worker
+    # placement and a one-time record of which owner accepted each peer.
+    source = candidate.read_text()
+    for anchor, line in (
+        ("    server_.setThreadNum(callbackState_->options.ioThreads);",
+         "    server_.setThreadInitCallback([](auto*) { placement::worker(); });"),
+        ("            if (connection->connected()) {",
+         "                placement::connected(connection->peerAddress().port());"),
+    ):
+        if source.count(anchor) != 1:
+            raise ValueError(anchor)
+        source = source.replace(anchor, anchor + "\n" + line)
+    timed = dest / "pinned.cc"
+    timed.write_text('#include "Affinity.h"\n' + source)
 run(*client_flags, "-c", here / "paced.cpp", "-o", dest / "paced.o")
 variants = {"server": (0, 0), "fixed": (0, 0), "lazy": (64, 0), "tight": (1, 0)}
 if cache_study:
@@ -95,6 +112,8 @@ if cache_study:
             if limit == 64:
                 cache_tests.append(json.loads(result))
     (dest / "cache.json").write_text(json.dumps(cache_tests, indent=2) + "\n")
+if pinned:
+    variants = {"lazy": (64, 0), "cache1": (64, 1)}
 for name, (slots, depth) in variants.items():
     options = [f"-DSTUDY_BLOCKS={slots}", f"-DSTUDY_CACHE_SLOTS={depth}"]
     probe = dest / f"{name}-probe.o"
@@ -110,9 +129,14 @@ for name, (slots, depth) in variants.items():
         for _ in range(10):
             subprocess.run([dest / test], check=True, timeout=30)
         print(name, "10 Profile B contracts passed", flush=True)
+        if pinned:
+            obj = dest / f"{name}-pinned.o"
+            run(*owner_flags, *options, "-I", here, "-c", timed, "-o", obj)
     link(target, name, obj, probe)
 meta = json.loads((previous / "build.json").read_text())
 meta["on_demand_source"] = digest(candidate)
+if pinned:
+    meta["pinned_source"] = digest(timed)
 meta["paced_sources"] = {p.name: digest(p) for p in here.iterdir() if p.is_file()}
 meta["binaries"] = {n: digest(dest/n) for n in variants}
 (dest / "build.json").write_text(json.dumps(meta, indent=2) + "\n")

@@ -7,6 +7,10 @@
 #include "gamenet/core/net/SocketsOps.h"
 #include "gamenet/protocol/PacketFramer.h"
 
+#ifdef STUDY_PINNED
+#include "Affinity.h"
+#endif
+
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -91,18 +95,33 @@ void exercise(const gamenet::net::InetAddress& address, std::size_t id, bool slo
                 ::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &r.receiveBuffer, &len) == 0 &&
                 r.receiveBuffer > 0 && r.receiveBuffer <= 32768, "receive window");
     }
+#ifdef STUDY_PINNED
+    // Serialize setup only. The timer opens the next connection once its
+    // predecessor has an owner. All four clients retain one common schedule.
+    const auto until = Clock::now() + 4s;
+    while (placement::opened.load() < id) {
+        require(Clock::now() < until, "connection order timeout");
+        std::this_thread::sleep_for(100us);
+    }
+#endif
     if (sockets::connect(fd, address.getSockAddr(), address.getSockAddrLen()) < 0) {
         const int error = sockets::lastError();
         require(sockets::isInProgress(error) || sockets::isWouldBlock(error), "connect");
     }
     require(gate.wait_for(5s) == std::future_status::ready, "start timeout");
     const Time start = gate.get();
-    if (slow) {
+#ifndef STUDY_PINNED
+    if (slow)
+#endif
+    {
         sockaddr_in addr{};
         socklen_t len = sizeof addr;
         require(::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 &&
                 addr.sin_family == AF_INET && addr.sin_port != 0, "client port");
         r.port = ntohs(addr.sin_port);
+#ifdef STUDY_PINNED
+        placement::clientPorts[id] = r.port;
+#endif
     }
     const Time resume = start + (slow ? hold : 0ms);
     const Time deadline = start + 12s;
@@ -182,7 +201,12 @@ int run(bool slow) {
     options.admission.maxConnections = clients;
     options.maxHandlerWallTime = 100ms;
 
+#ifdef STUDY_PINNED
+    placement::setup();
+    gamenet::net::EventLoopThread logic([](auto*) { placement::pin(1); });
+#else
     gamenet::net::EventLoopThread logic;
+#endif
     auto* logicLoop = logic.startLoop();
     gamenet::net::EventLoop base;
     auto profile = std::make_unique<gamenet::examples::MultiIoQueuedEvent>(
@@ -202,6 +226,9 @@ int run(bool slow) {
     for (std::size_t i = 0; i < clients; ++i) {
         workers.emplace_back([&, i] {
             try {
+#ifdef STUDY_PINNED
+                placement::pin(4 + i);
+#endif
                 exercise(address, i, slow && i == 0, options.framing, gate, results[i]);
             } catch (const std::exception& error) {
                 std::cerr << "client " << i << " failed " << error.what() << '\n';
@@ -215,6 +242,9 @@ int run(bool slow) {
     static_cast<void>(base.runEvery(1ms, [&] {
         if (start == Time{}) {
             const auto snapshot = profile->metrics();
+#ifdef STUDY_PINNED
+            placement::opened.store(static_cast<unsigned>(snapshot.connectionsOpened));
+#endif
             if (snapshot.connectionsOpened == clients && snapshot.networkOwnerCount == 2) {
                 start = Clock::now() + 10ms;
                 startPromise.set_value(start);
@@ -279,8 +309,11 @@ int run(bool slow) {
               << ",\"slow_max_outstanding\":" << (slow ? std::to_string(held.outstandingMax) : "null")
               << ",\"slow_rcvbuf_bytes\":" << (slow ? std::to_string(held.receiveBuffer) : "null")
               << ",\"slow_port\":" << (slow ? std::to_string(held.port) : "null")
-              << ",\"elapsed_us\":" << us(last - start) << ",\"shutdown_us\":" << us(stopped - stopping)
-              << "}\n" << std::flush;
+              << ",\"elapsed_us\":" << us(last - start) << ",\"shutdown_us\":" << us(stopped - stopping);
+#ifdef STUDY_PINNED
+    placement::report(std::cout);
+#endif
+    std::cout << "}\n" << std::flush;
     return std::cout ? 0 : 2;
 }
 } // namespace

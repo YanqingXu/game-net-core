@@ -53,3 +53,31 @@ schedule lag, planned-to-received P99, both handoff tails, queue age, send
 and segment counts, quota high-water and shutdown. Preserve all samples,
 exclude only warmups and compare within balanced blocks. Hosted results
 are for development only.
+
+
+## Pinned two-arm follow-up
+
+Use `study=affinity` on the diagnostic branch. A is immediate release
+(`lazy`) and B retains one block per worker (`cache1`). The primary
+measurement is scheduled-to-reply P99 for clients 1 to 3 during a pause
+by client 0. Keep paced load as a control. Use the first four logical CPUs
+in the initial allowed set. The base loop and clients share the first.
+The logic thread and each of the two I/O owners use one of the other three.
+These CPUs may share physical cores. No frequency or isolation guarantee.
+
+Bind on thread startup, check a singleton mask and current CPU at entry
+and exit. Start connections in client order before opening the timed gate.
+Verify by peer port that clients 0 and 2 share the first owner and that
+clients 1 and 3 share the second. No sampling or binding inside a send.
+Only the isolated build copy installs an owner initialization hook.
+The base still owns the profile and shutdown, workers own endpoints and
+thread-local leases, and the single logic producer posts across domains.
+
+Each host runs six sessions. Alternate the first scenario, warm up one
+pair per scenario and session, then run eight adjacent pairs in four
+ABBA or BAAB groups, two of each. Keep every measured pair. Report B/A,
+separate AB and BA, retain the session effects and resample sessions
+then whole reversal groups. Do not pool hosts. Check submission lag and
+actual pressure before attributing latency changes to the allocator.
+`test_affinity.py` checks order, placement, accounting and analysis.
+Replay from this directory with `python3 -B affinity.py EVIDENCE`.

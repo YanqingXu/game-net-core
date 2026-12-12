@@ -9,7 +9,7 @@ on:
       study:
         description: Profile B experiment on the diagnostic branch
         type: choice
-        options: [paced, cache, closed-loop]
+        options: [paced, cache, affinity, closed-loop]
         default: paced
 
 permissions:
@@ -79,9 +79,15 @@ jobs:
         run: |
           set -euo pipefail
           extra=()
+          script=study.py
           if [[ "$STUDY" == cache ]]; then extra+=(--cache); fi
+          if [[ "$STUDY" == affinity ]]; then
+            extra+=(--affinity)
+            script=affinity.py
+            python3 "$DIAG/paced/test_affinity.py"
+          fi
           python3 "$DIAG/paced/build_paced.py" out/build out/bin out/paced "${extra[@]}"
-          python3 "$DIAG/paced/study.py" out/evidence out/paced
+          python3 "$DIAG/paced/$script" out/evidence out/paced
           test -z "$(git status --porcelain)"
           (cd out/evidence && sha256sum *.csv *.json *.txt paced/* slow/* > SHA256SUMS)
       - name: Compare closed-loop clients
