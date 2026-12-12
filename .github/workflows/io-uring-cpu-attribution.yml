@@ -1,7 +1,7 @@
 # Copyright 2026 Yanqing Xu
 # SPDX-License-Identifier: Apache-2.0
 
-name: io_uring Hub bounded retirement native A/B
+name: io_uring Hub scheduler diagnostics
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
         type: choice
         default: collect
         options: [collect]
-        description: Collect the refined candidate with the original workload and pair counts
+        description: Collect per-round thread CPU clocks and scheduler queue delays
 
 permissions:
   contents: read
@@ -49,27 +49,28 @@ jobs:
           fetch-depth: 2
           path: candidate
           persist-credentials: false
-      - name: Run installed Release steady and churn A/B and native contracts
+      - name: Run fixed Release churn control and scheduler diagnostics
         shell: bash
         run: |
           set -euo pipefail
           ulimit -c 0
-          python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_close_compare.py \
+          python3 -B harness/benchmarks/io_uring/installed_acceptance/test_hub_scheduler.py
+          python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_scheduler.py \
             --baseline baseline --candidate candidate \
-            --work "$RUNNER_TEMP/hub-close-work" --output "$RUNNER_TEMP/hub-close-evidence" \
-            --expected-candidate "$CANDIDATE" --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
-      - name: Replay source, package, contract and paired timer evidence
+            --work "$RUNNER_TEMP/hub-work" --output "$RUNNER_TEMP/hub-evidence" \
+            --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
+      - name: Replay source, RTT and thread scheduler evidence
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_close_compare.py \
-            --verify-output "$RUNNER_TEMP/hub-close-evidence" \
-            --expected-candidate "$CANDIDATE" --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
-      - name: Keep raw contracts, paired trials, installed binaries and source identities
+          python3 -B harness/benchmarks/io_uring/installed_acceptance/hub_scheduler.py \
+            --verify-output "$RUNNER_TEMP/hub-evidence" \
+            --expected-harness "$GITHUB_SHA" --repeat "$REPEAT"
+      - name: Keep paired RTTs, thread counters and build evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hub-retirement-native-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
-          path: ${{ runner.temp }}/hub-close-evidence
+          name: hub-scheduler-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/hub-evidence
           retention-days: 30
           if-no-files-found: error

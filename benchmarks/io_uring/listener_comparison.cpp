@@ -9,6 +9,10 @@
 #include "gamenet/core/net/TcpConnection.h"
 #include "gamenet/core/net/TcpServer.h"
 
+#ifdef GAMENET_CHURN_SCHEDULER
+#include "installed_acceptance/churn/ThreadSchedule.h"
+#endif
+
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -99,6 +103,9 @@ struct ListenerEndpoint {
 };
 
 struct SharedObservation {
+#ifdef GAMENET_CHURN_SCHEDULER
+    churn::ThreadMeter owner;
+#endif
     std::atomic<std::size_t> activeRoutes{0};
     std::atomic<std::size_t> maxActiveRoutes{0};
     std::atomic<std::size_t> closeCompletions{0};
@@ -108,6 +115,9 @@ struct SharedObservation {
 };
 
 struct WorkloadResult {
+#ifdef GAMENET_CHURN_SCHEDULER
+    churn::Trace trace;
+#endif
     std::vector<std::uint64_t> connectLatencyUs;
     std::vector<std::uint64_t> echoLatencyUs;
     std::vector<double> recoveryMilliseconds;
@@ -384,7 +394,11 @@ void waitForPeerClose(OwnedFd& socket) {
 
 void runEchoRounds(
     std::vector<OwnedFd>& clients,
-    WorkloadResult& result) {
+    WorkloadResult& result,
+    [[maybe_unused]] const SharedObservation& observation) {
+#ifdef GAMENET_CHURN_SCHEDULER
+    const churn::ThreadMeter peer;
+#endif
     const std::string payload(kPayloadBytes, 'x');
     std::vector<Clock::time_point> started(kActiveRoutes);
     std::vector<std::size_t> received(kActiveRoutes);
@@ -394,6 +408,9 @@ void runEchoRounds(
         std::vector<pollfd> descriptors;
         descriptors.reserve(kActiveRoutes);
         std::fill(received.begin(), received.end(), 0U);
+#ifdef GAMENET_CHURN_SCHEDULER
+        result.trace.capture(observation.owner, peer);
+#endif
         for (std::size_t index = 0; index < clients.size(); ++index) {
             if (!clients[index].valid()) {
                 throw std::runtime_error("echo route is not connected");
@@ -406,6 +423,9 @@ void runEchoRounds(
             });
         }
 
+#ifdef GAMENET_CHURN_SCHEDULER
+        if (result.trace.split()) result.trace.capture(observation.owner, peer);
+#endif
         std::size_t remaining = kActiveRoutes;
         while (remaining != 0) {
             int pollResult = 0;
@@ -452,6 +472,9 @@ void runEchoRounds(
                 }
             }
         }
+#ifdef GAMENET_CHURN_SCHEDULER
+        result.trace.capture(observation.owner, peer);
+#endif
     }
     result.echoElapsedSeconds +=
         std::chrono::duration<double>(Clock::now() - phaseStarted).count();
@@ -464,6 +487,9 @@ WorkloadResult runWorkload(
     WorkloadResult result;
     result.connectLatencyUs.reserve(kExpectedConnects);
     result.echoLatencyUs.reserve(kExpectedRoundTrips);
+#ifdef GAMENET_CHURN_SCHEDULER
+    result.trace.reserve(kExpectedRoundTrips / kActiveRoutes);
+#endif
     result.recoveryMilliseconds.reserve(kChurnWaves);
     std::vector<OwnedFd> clients;
     clients.reserve(kActiveRoutes);
@@ -480,7 +506,7 @@ WorkloadResult runWorkload(
                 kActiveRoutes;
         },
         "initial route admission");
-    runEchoRounds(clients, result);
+    runEchoRounds(clients, result, observation);
 
     for (std::size_t wave = 0; wave < kChurnWaves; ++wave) {
         auto overflow = connectClient(
@@ -536,7 +562,7 @@ WorkloadResult runWorkload(
             std::chrono::duration<double, std::milli>(
                 Clock::now() - rejectedAt)
                 .count());
-        runEchoRounds(clients, result);
+        runEchoRounds(clients, result, observation);
     }
 
     for (auto& client : clients) client.close();
@@ -1012,6 +1038,19 @@ int run(Backend backend) {
     if (sample.fdAfter != sample.fdBefore) {
         throw std::runtime_error("listener benchmark leaked descriptors");
     }
+#ifdef GAMENET_CHURN_RTT
+    // Each group of 256 completions belongs to one round. Export only after
+    // teardown and before printSample sorts the original RTT vector.
+    const auto& rtt = sample.workload.echoLatencyUs;
+    std::ofstream file;
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.open("rtt.bin", std::ios::binary);
+    file.write(reinterpret_cast<const char*>(rtt.data()), rtt.size() * sizeof(rtt[0]));
+    file.close();
+#ifdef GAMENET_CHURN_SCHEDULER
+    sample.workload.trace.write();
+#endif
+#endif
     printSample(std::move(sample));
     return 0;
 }
