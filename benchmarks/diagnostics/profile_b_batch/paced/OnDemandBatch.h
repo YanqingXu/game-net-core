@@ -13,7 +13,17 @@
 #include <string_view>
 #include <utility>
 
+#ifndef STUDY_CACHE_SLOTS
+#define STUDY_CACHE_SLOTS 0
+#endif
+
 namespace study {
+static_assert(STUDY_CACHE_SLOTS >= 0 && STUDY_CACHE_SLOTS <= 2);
+
+struct CacheStats {
+    std::atomic<unsigned> positions{}, workers{}, hits{}, returns{}, retired{};
+};
+inline CacheStats cacheStats;
 using BatchTime = std::chrono::steady_clock::time_point;
 
 struct BatchBlock {
@@ -33,15 +43,20 @@ struct BatchBudget {
 
     struct Release {
         BatchBudget* budget;
-        void operator()(BatchBlock* ptr) const noexcept {
-            delete ptr;
-            budget->released.fetch_add(1, std::memory_order_relaxed);
-            budget->live.fetch_sub(1, std::memory_order_release);
-        }
+        void operator()(BatchBlock* ptr) const noexcept;
     };
     using Lease = std::unique_ptr<BatchBlock, Release>;
 
-    Lease acquire() noexcept {
+    void destroy(BatchBlock* ptr) noexcept {
+        delete ptr;
+        released.fetch_add(1, std::memory_order_relaxed);
+        live.fetch_sub(1, std::memory_order_release);
+    }
+
+    Lease acquire() noexcept;
+
+private:
+    Lease allocate() noexcept {
         auto inUse = live.load(std::memory_order_relaxed);
         do {
             if (inUse >= limit) {
@@ -71,6 +86,76 @@ struct BatchBudget {
 #define STUDY_BLOCKS 64
 #endif
 inline BatchBudget sharedBudget{STUDY_BLOCKS};
+
+#if STUDY_CACHE_SLOTS > 0
+// Only sharedBudget outlives all the worker threads. Leases belonging to a
+// scoped budget always bypass the cache, including in the failure tests.
+class OwnerCache {
+public:
+    static OwnerCache& local() noexcept {
+        static thread_local OwnerCache instance;
+        return instance;
+    }
+
+    BatchBlock* take() noexcept {
+        if (!count_) return nullptr;
+        ++hits_;
+        return std::exchange(idle_[--count_], nullptr);
+    }
+
+    bool put(BatchBlock* block) noexcept {
+        ++returns_;
+        if (count_ == idle_.size()) return false;
+        // Claim once per position, not once per send. Even many idle owners
+        // together cannot sequester more than half of the global budget.
+        if (count_ == positions_) {
+            auto n = cacheStats.positions.load(std::memory_order_relaxed);
+            do {
+                if (n >= sharedBudget.limit / 2) return false;
+            } while (!cacheStats.positions.compare_exchange_weak(
+                n, n + 1, std::memory_order_relaxed));
+            ++positions_;
+        }
+        block->used = 0;
+        block->count = 0;
+        idle_[count_++] = block;
+        return true;
+    }
+
+    ~OwnerCache() {
+        cacheStats.workers.fetch_add(1, std::memory_order_relaxed);
+        cacheStats.hits.fetch_add(hits_, std::memory_order_relaxed);
+        cacheStats.returns.fetch_add(returns_, std::memory_order_relaxed);
+        cacheStats.retired.fetch_add(count_, std::memory_order_relaxed);
+        // Direct deletion avoids returning a block to a dying TLS cache.
+        while (count_) sharedBudget.destroy(idle_[--count_]);
+        cacheStats.positions.fetch_sub(positions_, std::memory_order_relaxed);
+    }
+
+private:
+    OwnerCache() = default;
+    OwnerCache(const OwnerCache&) = delete;
+    OwnerCache& operator=(const OwnerCache&) = delete;
+    std::array<BatchBlock*, STUDY_CACHE_SLOTS> idle_{};
+    unsigned count_{}, positions_{}, hits_{}, returns_{};
+};
+#endif
+
+inline BatchBudget::Lease BatchBudget::acquire() noexcept {
+#if STUDY_CACHE_SLOTS > 0
+    if (this == &sharedBudget) {
+        if (auto* block = OwnerCache::local().take()) return Lease(block, Release{this});
+    }
+#endif
+    return allocate();
+}
+
+inline void BatchBudget::Release::operator()(BatchBlock* ptr) const noexcept {
+#if STUDY_CACHE_SLOTS > 0
+    if (budget == &sharedBudget && OwnerCache::local().put(ptr)) return;
+#endif
+    budget->destroy(ptr);
+}
 
 class OnDemandBatch {
 public:

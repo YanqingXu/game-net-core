@@ -25,16 +25,21 @@ struct alignas(64) Socket {
     unsigned bytes{}, sends{}, partial{}, blocked{}, segments{}, retrans{};
 };
 
+bool checkedAtStop{};
 struct Record {
     unsigned accepted{};
     std::array<Socket, 4> peers{};
     ~Record() {
         auto& b = study::sharedBudget;
+        auto& c = study::cacheStats;
         std::fprintf(stderr,
             "{\"limit\":%u,\"live\":%u,\"peak\":%u,\"acquired\":%u,\"released\":%u,"
-            "\"denied\":%u,\"failed\":%u,\"sockets\":[",
+            "\"denied\":%u,\"failed\":%u,\"slots\":%u,\"workers\":%u,\"hits\":%u,"
+            "\"returns\":%u,\"retired\":%u,\"positions\":%u,\"stop_checked\":%u,\"sockets\":[",
             b.limit, b.live.load(), b.peak.load(), b.acquired.load(),
-            b.released.load(), b.denied.load(), b.failed.load());
+            b.released.load(), b.denied.load(), b.failed.load(), unsigned(STUDY_CACHE_SLOTS),
+            c.workers.load(), c.hits.load(), c.returns.load(), c.retired.load(),
+            c.positions.load(), unsigned(checkedAtStop));
         for (unsigned i = 0; i < accepted; ++i) {
             auto& s = peers[i];
             std::fprintf(stderr,
@@ -46,6 +51,19 @@ struct Record {
         std::fprintf(stderr, "]}\n");
     }
 } record;
+}
+
+// The client object is shared across arms. Keep all policy-dependent
+// definitions in translation units built with identical slot settings.
+extern "C" void check_storage_at_stop() {
+    auto& b = study::sharedBudget;
+    auto& c = study::cacheStats;
+    check(!b.live && !c.positions && b.acquired == b.released);
+    if (STUDY_CACHE_SLOTS) {
+        check(c.workers == 2 && c.retired <= 2 * STUDY_CACHE_SLOTS);
+        check(c.returns == b.acquired + c.hits);
+    }
+    checkedAtStop = true;
 }
 
 extern "C" int __wrap_accept4(int fd, sockaddr* addr, socklen_t* length, int flags) {

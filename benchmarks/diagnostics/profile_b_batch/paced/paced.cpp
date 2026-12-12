@@ -27,6 +27,8 @@
 #include <thread>
 #include <vector>
 
+extern "C" void check_storage_at_stop();
+
 using namespace std::chrono_literals;
 
 namespace {
@@ -226,6 +228,7 @@ int run(bool slow) {
         if (stop.networkStop.wait_for(0s) == std::future_status::ready &&
             stop.logicStop.wait_for(0s) == std::future_status::ready) {
             stopped = Clock::now();
+            check_storage_at_stop();
             base.quit();
         }
     }));

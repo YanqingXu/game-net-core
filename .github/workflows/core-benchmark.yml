@@ -9,7 +9,7 @@ on:
       study:
         description: Profile B experiment on the diagnostic branch
         type: choice
-        options: [paced, closed-loop]
+        options: [paced, cache, closed-loop]
         default: paced
 
 permissions:
@@ -73,10 +73,14 @@ jobs:
         run: python3 "$DIAG/build.py" . out/build out/bin
       - name: Compare paced clients and a paused reader
         if: inputs.study != 'closed-loop'
+        env:
+          STUDY: ${{ inputs.study }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$DIAG/paced/build_paced.py" out/build out/bin out/paced
+          extra=()
+          if [[ "$STUDY" == cache ]]; then extra+=(--cache); fi
+          python3 "$DIAG/paced/build_paced.py" out/build out/bin out/paced "${extra[@]}"
           python3 "$DIAG/paced/study.py" out/evidence out/paced
           test -z "$(git status --porcelain)"
           (cd out/evidence && sha256sum *.csv *.json *.txt paced/* slow/* > SHA256SUMS)

@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 here = Path(__file__).resolve().parent
-build, previous, dest = (Path(arg).resolve() for arg in sys.argv[1:])
+cache_study = sys.argv[-1] == "--cache"
+build, previous, dest = (Path(arg).resolve() for arg in sys.argv[1:4])
 dest.mkdir()
 target = "gamenet_multi_io_queued_benchmark"
 contract = "gnt_contract_runtime_model_e81f64a8fb"
@@ -79,16 +80,31 @@ if digest(fixed) != "435e565a9d0f177c3be20b78ee9cac008ad54fc6f6e583b15a5a0fe18df
 candidate = dest / "on_demand.cc"
 replace_owner(fixed, candidate)
 run(*client_flags, "-c", here / "paced.cpp", "-o", dest / "paced.o")
-for name, slots in (("server", 0), ("fixed", 0), ("lazy", 64), ("tight", 1)):
-    option = f"-DSTUDY_BLOCKS={slots}"
+variants = {"server": (0, 0), "fixed": (0, 0), "lazy": (64, 0), "tight": (1, 0)}
+if cache_study:
+    variants = {"fixed": (0, 0), "lazy": (64, 0), "cache1": (64, 1), "cache2": (64, 2)}
+    cache_tests = []
+    for depth in (1, 2):
+        flag = f"-DSTUDY_CACHE_SLOTS={depth}"
+        run(*unit, flag, dest / "test_tail.cpp", "-o", dest / "test-cache-tail")
+        run(dest / "test-cache-tail")
+        for limit in (1, 64):
+            run(*unit, flag, f"-DSTUDY_BLOCKS={limit}", "-DSTUDY_TEST_FAILURE",
+                here / "test_cache.cpp", "-o", dest / "test-cache")
+            result = subprocess.check_output([dest / "test-cache"], timeout=20)
+            if limit == 64:
+                cache_tests.append(json.loads(result))
+    (dest / "cache.json").write_text(json.dumps(cache_tests, indent=2) + "\n")
+for name, (slots, depth) in variants.items():
+    options = [f"-DSTUDY_BLOCKS={slots}", f"-DSTUDY_CACHE_SLOTS={depth}"]
     probe = dest / f"{name}-probe.o"
-    run(*unit, option, "-c", here / "socket_probe.cpp", "-o", probe)
+    run(*unit, *options, "-c", here / "socket_probe.cpp", "-o", probe)
     obj = None
     if name == "fixed":
         obj = previous / "owner.o"
     if slots:
         obj = dest / f"{name}.o"
-        run(*owner_flags, option, "-I", here, "-c", candidate, "-o", obj)
+        run(*owner_flags, *options, "-I", here, "-c", candidate, "-o", obj)
         test = "test-" + name
         link(contract, test, obj)
         for _ in range(10):
@@ -98,5 +114,5 @@ for name, slots in (("server", 0), ("fixed", 0), ("lazy", 64), ("tight", 1)):
 meta = json.loads((previous / "build.json").read_text())
 meta["on_demand_source"] = digest(candidate)
 meta["paced_sources"] = {p.name: digest(p) for p in here.iterdir() if p.is_file()}
-meta["binaries"] = {n: digest(dest/n) for n in ["server", "fixed", "lazy", "tight"]}
+meta["binaries"] = {n: digest(dest/n) for n in variants}
 (dest / "build.json").write_text(json.dumps(meta, indent=2) + "\n")
