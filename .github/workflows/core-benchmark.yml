@@ -18,7 +18,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  profile-b-owner-batch:
+    if: github.ref == 'refs/heads/codex/profile-b-owner-batch'
+    name: Profile B owner batch on Linux ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DIAG: benchmarks/diagnostics/profile_b_batch
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check source and build the unchanged Release benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(uname -s)" = Linux
+          if grep -qi microsoft /proc/sys/kernel/osrelease; then exit 1; fi
+          if ! command -v ninja; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          python3 tests/cmake/test_multi_io_queued_profile_contract.py
+          mkdir -p out/evidence
+          {
+            echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+            uname -srmo
+            lscpu
+            cmake --version
+            c++ --version
+          } > out/evidence/host.txt
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGAMENET_BUILD_TESTING=ON -DGAMENET_BUILD_BENCHMARKS=ON \
+            -DGAMENET_ENABLE_EXPERIMENTAL=OFF -DGAMENET_ENABLE_TLS=OFF
+          cmake --build out/build --parallel 3 --target \
+            gamenet_multi_io_queued_benchmark gnt_contract_runtime_model_e81f64a8fb
+          ctest --test-dir out/build --output-on-failure --no-tests=error \
+            -R '^contract[.]runtime_model[.]test_network_logic_split_profile$'
+      - name: Test isolated candidate and compare four arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$DIAG/build.py" . out/build out/bin
+          cp out/bin/build.json out/evidence/
+          python3 "$DIAG/measure.py" . out/bin out/evidence
+          python3 "$DIAG/analyze.py" . out/evidence
+          test -z "$(git status --porcelain)"
+          (cd out/evidence && sha256sum *.csv *.json host.txt trace/* timing/* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-b-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repeat }}
+          path: out/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
   linux-release-benchmark:
+    if: github.ref != 'refs/heads/codex/profile-b-owner-batch'
     name: Linux Release epoll benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -237,6 +301,7 @@ jobs:
           retention-days: 7
 
   windows-release-benchmark:
+    if: github.ref != 'refs/heads/codex/profile-b-owner-batch'
     name: Windows Release IOCP benchmark
     runs-on: [self-hosted, windows, x64, gamenet-windows]
     timeout-minutes: 45
@@ -511,7 +576,7 @@ jobs:
     needs:
       - linux-release-benchmark
       - windows-release-benchmark
-    if: always()
+    if: always() && github.ref != 'refs/heads/codex/profile-b-owner-batch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 

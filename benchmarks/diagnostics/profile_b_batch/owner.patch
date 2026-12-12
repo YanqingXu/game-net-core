@@ -1,0 +1,102 @@
+--- MultiIoQueuedEvent.cc
++++ MultiIoQueuedEvent.cc
+@@ -6,2 +6,3 @@
+ #include "gamenet/core/net/Buffer.h"
++#include "OwnerBatch.h"
+ #include "gamenet/core/net/EventLoop.h"
+@@ -121,2 +122,6 @@
+     gamenet::net::EventLoopExecutor ownerExecutor;
++    study::OwnerBatch batch;
++    ~ConnectionRoute() {
++        if (batch.pending() != 0) std::terminate();
++    }
+     std::atomic<std::uint64_t> generation;
+@@ -301,2 +306,4 @@
+             state->continuationQueued = false;
++            callbackState->staleOutputs.fetch_add(
++                state->route->batch.discard(), std::memory_order_relaxed);
+             state->route->revoke();
+@@ -665,41 +672,48 @@
+                 if (!route->ownerExecutor.isInOwnerThread()) {
+-                    state->networkOwnerViolations.fetch_add(
+-                        1, std::memory_order_relaxed);
++                    state->networkOwnerViolations.fetch_add(1, std::memory_order_relaxed);
++                    return;
+                 }
++                auto& batch = route->batch;
+                 if (!state->active.load(std::memory_order_acquire) ||
+                     !route->isCurrent(generation)) {
+-                    state->staleOutputs.fetch_add(1, std::memory_order_relaxed);
++                    state->staleOutputs.fetch_add(batch.discard() + 1, std::memory_order_relaxed);
+                     return;
+                 }
+-                state->logicToNetworkLatency.record(
+-                    Clock::now() - logicFinishedAt);
+-                if (encoded) {
+-                    const auto sendResult = route->endpoint->send(*encoded);
+-                    if (sendResult == gamenet::transport::EndpointResult::Accepted) {
+-                        state->outputsAccepted.fetch_add(
+-                            1, std::memory_order_relaxed);
+-                    } else {
+-                        if (sendResult ==
+-                            gamenet::transport::EndpointResult::WrongThread) {
+-                            state->endpointOwnerViolations.fetch_add(
+-                                1, std::memory_order_relaxed);
+-                        }
+-                        if (sendResult ==
+-                            gamenet::transport::EndpointResult::Overloaded) {
+-                            state->outputOverloads.fetch_add(
+-                                1, std::memory_order_relaxed);
+-                        }
+-                        route->revoke();
+-                        (void)route->endpoint->close(
+-                            sendResult ==
+-                                    gamenet::transport::EndpointResult::Overloaded
+-                                ? gamenet::transport::CloseReason::Overloaded
+-                                : gamenet::transport::CloseReason::GoingAway);
+-                        return;
++
++                using Result = gamenet::transport::EndpointResult;
++                using Reason = gamenet::transport::CloseReason;
++                auto unsubmitted = batch.pending() + (encoded ? 1U : 0U);
++                const auto submit = [&](std::string_view wire, auto times) {
++                    if (!state->active.load(std::memory_order_acquire) ||
++                        !route->isCurrent(generation)) return false;
++                    const auto now = Clock::now();
++                    for (auto finished : times) {
++                        state->logicToNetworkLatency.record(now - finished);
+                     }
+-                }
+-                if (action == MultiIoQueuedAction::Close) {
++                    unsubmitted -= times.size();
++                    const auto result = route->endpoint->send(wire);
++                    if (result == Result::Accepted) {
++                        state->outputsAccepted.fetch_add(times.size(), std::memory_order_relaxed);
++                        return true;
++                    }
++                    if (result == Result::WrongThread) {
++                        state->endpointOwnerViolations.fetch_add(1, std::memory_order_relaxed);
++                    }
++                    if (result == Result::Overloaded) {
++                        state->outputOverloads.fetch_add(times.size(), std::memory_order_relaxed);
++                    }
+                     route->revoke();
+                     (void)route->endpoint->close(
+-                        gamenet::transport::CloseReason::Normal);
++                        result == Result::Overloaded ? Reason::Overloaded : Reason::GoingAway);
++                    return false;
++                };
++                const bool closing = action == MultiIoQueuedAction::Close;
++                if (!batch.offer(encoded ? std::string_view(*encoded) : std::string_view{},
++                                 logicFinishedAt, closing, submit)) {
++                    state->staleOutputs.fetch_add(unsubmitted, std::memory_order_relaxed);
++                    return;
++                }
++                if (closing && route->isCurrent(generation)) {
++                    route->revoke();
++                    (void)route->endpoint->close(Reason::Normal);
+                 }
+@@ -707,2 +721,3 @@
+         if (posted == gamenet::net::PostResult::Accepted) {
++            route->batch.published();
+             state->outputPosts.fetch_add(1, std::memory_order_relaxed);
