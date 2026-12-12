@@ -502,10 +502,15 @@ void testCancelLeaseAndFinalDrain() {
     const auto recv = engine.enqueueRecv(reader.get(), 32, lease);
     lease.reset();
     GAMENET_TEST_ASSERT(recv.result == uring::IoUringSubmissionResult::Accepted);
+    GAMENET_TEST_ASSERT(engine.cancel(recv.identity) == uring::IoUringCancelResult::RejectedNotSubmitted);
+    GAMENET_TEST_ASSERT(engine.metrics().pendingSubmissions == 1 && !observedLease.expired());
     GAMENET_TEST_ASSERT(engine.flush().nativeError == 0);
     GAMENET_TEST_ASSERT(!observedLease.expired());
 
     engine.beginQuiesce();
+    engine.beginQuiesce();
+    GAMENET_TEST_ASSERT(engine.cancel(recv.identity) == uring::IoUringCancelResult::AlreadyRequested);
+    GAMENET_TEST_ASSERT(engine.metrics().cancelRequests == 1 && !observedLease.expired());
     GAMENET_TEST_ASSERT(
         engine.enqueueRecv(reader.get(), 1).result ==
         uring::IoUringSubmissionResult::RejectedQuiescing);

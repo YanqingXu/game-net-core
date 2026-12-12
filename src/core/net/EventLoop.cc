@@ -201,10 +201,61 @@ struct EventLoopLifecycleSource::State {
     std::uint64_t activeGeneration{0};
     std::size_t attachedCount{0};
     std::size_t pendingCount{0};
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+    // IOE-X2: retry entries use the same dirty link and generation lease.
+    // Only the owner mutates this list. Other threads see a committed dirty
+    // generation under mutex and coalesce normally, including during quit.
+    Node* retryHead{nullptr};
+    Node* retryTail{nullptr};
+    std::size_t retryCount{0};
+    gamenet::base::Timestamp retryAt{};
+
+    void activateDueRetries() noexcept {
+        if (!retryHead || gamenet::base::now() < retryAt) return;
+        if (dirtyTail) dirtyTail->dirtyNext = retryHead;
+        else dirtyHead = retryHead;
+        dirtyTail = retryTail;
+        retryHead = retryTail = nullptr;
+        retryCount = 0;
+    }
+#endif
     std::atomic<std::uint64_t> signals{0};
     std::atomic<std::uint64_t> mergedSignals{0};
     std::atomic<std::uint64_t> rejectedSignals{0};
 };
+
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+bool detail::EventLoopLifecycleRegistry::deferActiveRetry(EventLoop& loop) noexcept {
+    if (!loop.isInLoopThread()) return false;
+    auto& state = *loop.lifecycleState_;
+    std::lock_guard lock(state.mutex);
+    auto* node = state.activeNode;
+    if (!node || !node->notifyOnQuiesce || !node->attached ||
+        node->generation != state.activeGeneration ||
+        state.phase == EventLoopPhase::FinalDraining ||
+        state.phase == EventLoopPhase::Shutdown) return false;
+
+    ++state.signals;
+    if (node->dirty) {
+        ++state.mergedSignals;
+        return true;
+    }
+    node->dirty = true;
+    node->pendingSince = gamenet::base::now();
+    node->pendingGeneration = node->generation;
+    node->dirtyNext = nullptr;
+    if (state.retryTail) {
+        state.retryTail->dirtyNext = node;
+    } else {
+        state.retryHead = node;
+        state.retryAt = node->pendingSince + std::chrono::milliseconds(1);
+    }
+    state.retryTail = node;
+    ++state.retryCount;
+    ++state.pendingCount;
+    return true;
+}
+#endif
 
 EventLoopControlSource::EventLoopControlSource(
     const std::shared_ptr<State>& state,
@@ -490,6 +541,19 @@ void EventLoop::loop() {
     looping_ = true;
     auto& ioEngine = detail::ioEngineFromPoller(*poller_);
 
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+    // A retry is outstanding work, but cannot run yet. Only an otherwise
+    // idle loop can wait for it. Ordinary timers are never run during quit.
+    const auto idleRetryDeadline = [&] {
+        auto& state = *lifecycleState_;
+        if (!state.retryHead || hasPendingFunctors() || hasPendingControlSources()) {
+            return gamenet::base::Timestamp{};
+        }
+        std::lock_guard lock(state.mutex);
+        return state.dirtyHead ? gamenet::base::Timestamp{} : state.retryAt;
+    };
+#endif
+
     while (!quit_) {
         if (!hasPendingActiveChannels() &&
             ioEngine.pendingCompletionNoticeCount() == 0) {
@@ -504,6 +568,14 @@ void EventLoop::loop() {
             // Preserve the frozen TimerQueue header: EventLoop already owns
             // this queue and is its friend. Borrow only the earliest key;
             // expiration, cancellation and dispatch remain TimerQueue-owned.
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+            if (auto deadline = idleRetryDeadline(); deadline != gamenet::base::Timestamp{}) {
+                if (!timerQueue_->timers_.empty()) {
+                    deadline = std::min(deadline, timerQueue_->timers_.begin()->first.first);
+                }
+                pollReturnTime_ = ioEngine.waitUntil(deadline, notices);
+            } else
+#endif
             if (pollTimeout > 0 && !timerQueue_->timers_.empty()) {
                 const auto deadline = std::min(timerQueue_->timers_.begin()->first.first,
                     gamenet::base::now() + std::chrono::seconds(10));
@@ -540,8 +612,14 @@ void EventLoop::loop() {
             activeChannels_.clear();
             activeChannelCursor_ = 0;
             detail::IoNoticeBatch notices(activeChannels_);
-            pollReturnTime_ =
-                ioEngine.wait(0, notices);
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+            if (auto deadline = idleRetryDeadline(); deadline != gamenet::base::Timestamp{}) {
+                pollReturnTime_ = ioEngine.waitUntil(deadline, notices);
+            } else
+#endif
+            {
+                pollReturnTime_ = ioEngine.wait(0, notices);
+            }
             emitIocpCompletionMetric();
         }
         dispatchActiveChannels();
@@ -1567,9 +1645,12 @@ void EventLoop::doLifecycleNodes() {
     gamenet::base::Timestamp oldestPending{};
     {
         std::lock_guard lock(lifecycleState_->mutex);
-        roundCount = std::min(
-            options_.maxLifecycleCallbacksPerIteration,
-            lifecycleState_->pendingCount);
+        auto ready = lifecycleState_->pendingCount;
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+        lifecycleState_->activateDueRetries();
+        ready -= lifecycleState_->retryCount;
+#endif
+        roundCount = std::min(options_.maxLifecycleCallbacksPerIteration, ready);
         if (lifecycleState_->dirtyHead != nullptr) {
             oldestPending = lifecycleState_->dirtyHead->pendingSince;
         }
@@ -1648,7 +1729,10 @@ void EventLoop::doLifecycleNodes() {
         ++drainedCount;
     }
 
-    const auto remaining = pendingLifecycleNodeCount();
+    auto remaining = pendingLifecycleNodeCount();
+#ifdef GAMENET_INTERNAL_LIFECYCLE_RETRY
+    remaining -= lifecycleState_->retryCount;
+#endif
     if (drainedCount != 0) {
         EventLoopMetricSample sample;
         sample.event = EventLoopMetricEvent::LifecycleNodesDrained;

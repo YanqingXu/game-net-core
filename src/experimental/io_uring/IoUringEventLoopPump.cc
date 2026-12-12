@@ -235,7 +235,8 @@ private:
     void recordDriveFailure() noexcept {
         ++metrics_.driveFailures;
         beginQuiesceInternal();
-        requestContinuation();
+        // An active turn chooses its continuation after delivering ready CQEs.
+        if (!driving_) requestContinuation();
     }
 
     void beginQuiesceInternal() noexcept {
@@ -252,10 +253,10 @@ private:
     void driveFromLifecycle() {
         ownerLoop_->assertInLoopThread();
         synchronizeLoopPhase();
-        driveOneTurn();
+        driveOneTurn(true);
     }
 
-    void driveOneTurn() {
+    void driveOneTurn(bool fromLifecycle = false) {
         ownerLoop_->assertInLoopThread();
         if (phase_ == Phase::Stopped) return;
         if (driving_) {
@@ -266,9 +267,11 @@ private:
         driving_ = true;
         ++metrics_.turns;
         synchronizeLoopPhase();
+        bool waitFailed = false;
         try {
             (void)engine_.wait(std::chrono::milliseconds::zero());
         } catch (...) {
+            waitFailed = true;
             recordDriveFailure();
         }
 
@@ -288,7 +291,15 @@ private:
             phase_ == Phase::Quiescing && !engine_.quiescent();
         if (continuationRequested_ || hasDecodedRemainder || finalDrainPending) {
             continuationRequested_ = false;
-            requestContinuation();
+            // Only a stalled lifecycle turn backs off. Ready notices and
+            // first attempts retain immediate owner-loop progress.
+            if (fromLifecycle && waitFailed && !hasDecodedRemainder &&
+                engineMetrics.pendingSubmissions != 0 &&
+                gamenet::net::detail::EventLoopLifecycleRegistry::deferActiveRetry(*ownerLoop_)) {
+                ++metrics_.continuationSignals;
+            } else {
+                requestContinuation();
+            }
         }
         tryFinishStopped();
     }

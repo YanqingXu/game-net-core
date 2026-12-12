@@ -33,11 +33,19 @@
 
 namespace gamenet::experimental::io_uring {
 
+#ifdef GAMENET_TEST_IO_URING_SUBMIT
+// Only the isolated IOE-X2 contract target substitutes this call.
+long submitForTesting(int ringFd, unsigned requested);
+#endif
+
 namespace {
 
 constexpr std::uint64_t kCancelCqeBit = std::uint64_t{1} << 63U;
 constexpr std::uint32_t kMaximumGeneration = 0x7fffffffU;
 constexpr std::size_t kMaximumRingEntries = 4096;
+// Retry a transient signal inline, then return control to the owner even
+// under continuous interruption. No interrupted SQE has been consumed.
+constexpr unsigned kMaxEnterAttempts = 8;
 
 std::system_error systemError(const char* operation, int error = errno) {
     return std::system_error(error, std::generic_category(), operation);
@@ -270,9 +278,15 @@ public:
     IoUringWaitProgress wait(std::chrono::milliseconds timeout) {
         assertOwnerThread();
         if (phase_ == IoUringPhase::Shutdown) return {};
-        flushAllOrThrow();
-
         IoUringWaitProgress progress;
+        try {
+            flushAllOrThrow();
+        } catch (const std::system_error&) {
+            // IOE-X2: a failed suffix must not hide CQEs for a submitted
+            // prefix. Consume one bounded batch and still report the failure.
+            if (phase_ == IoUringPhase::Quiescing) drainCompletionQueue(progress);
+            throw;
+        }
         drainCompletionQueue(progress);
         if (progress.completionQueueEntries == 0 &&
             timeout > std::chrono::milliseconds::zero()) {
@@ -624,7 +638,10 @@ private:
         if (pendingSubmissions_.empty()) return {};
         const auto requested = static_cast<unsigned>(pendingSubmissions_.size());
         long result = 0;
-        do {
+        for (unsigned attempt = 0; attempt < kMaxEnterAttempts; ++attempt) {
+#ifdef GAMENET_TEST_IO_URING_SUBMIT
+            result = submitForTesting(ringFd_, requested);
+#else
             result = ::syscall(
                 __NR_io_uring_enter,
                 ringFd_,
@@ -633,7 +650,9 @@ private:
                 0U,
                 nullptr,
                 0U);
-        } while (result < 0 && errno == EINTR);
+#endif
+            if (result >= 0 || errno != EINTR) break;
+        }
         if (result < 0) {
             return {
                 .submitted = 0,

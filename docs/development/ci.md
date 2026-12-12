@@ -227,9 +227,11 @@ The `ci` workflow validates:
 
 Ordinary production builds keep optional modules disabled. A separate Linux
 job slice enables the complete IOE-X1–X15 io_uring contract set. Its inventory
-is exactly 143 tests with 11 experimental entries; the target is installed only
-into a separate opt-in package tree and never into the default package. Still
-disabled are:
+contains 144 tests with 12 experimental entries. Eleven link the experimental
+archive. The [submission failure probe](2026-12-12-uring-submit-recovery.md)
+compiles the Engine and Pump separately so only its executable can inject
+submission results. The experimental target is installed only into a separate
+opt-in package tree. The following components remain disabled.
 
 - TLS (default OFF; the separate TLS workflow enables its own component)
 - experimental transport other than the isolated io_uring Engine/Pump/TCP

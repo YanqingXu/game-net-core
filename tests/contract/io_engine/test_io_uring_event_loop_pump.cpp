@@ -4,6 +4,7 @@
 #include "gamenet/experimental/io_uring/IoUringEventLoopPump.h"
 
 #include "gamenet/core/net/EventLoop.h"
+#include "core/net/detail/EventLoopLifecycleRegistry.h"
 
 #include "../../support/TestAssert.h"
 
@@ -63,6 +64,43 @@ SocketPair makeSocketPair() {
     GAMENET_TEST_ASSERT(
         ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, descriptors.data()) == 0);
     return {OwnedFd(descriptors[0]), OwnedFd(descriptors[1])};
+}
+
+// IOE-X2: two failing participants may share a deadline. A pending retry is
+// committed even if detach or quit happens before the next dispatch round.
+void testDeferredRetriesSurviveDetachAndQuit() {
+    using Registry = gamenet::net::detail::EventLoopLifecycleRegistry;
+    using Result = gamenet::net::PostResult;
+    gamenet::net::EventLoop loop({.maxLifecycleNodes = 2, .maxLifecycleCallbacksPerIteration = 2});
+    GAMENET_TEST_ASSERT(!Registry::deferActiveRetry(loop));
+    std::array<int, 2> calls{};
+    auto visit = [&](int index) {
+        if (++calls[index] == 1) {
+            GAMENET_TEST_ASSERT(Registry::deferActiveRetry(loop));
+            return;
+        }
+        GAMENET_TEST_ASSERT(calls[index] == 2);
+        GAMENET_TEST_ASSERT(loop.phase() == gamenet::net::EventLoopPhase::Quiescing);
+    };
+    auto first = Registry::attachQuiesceParticipant(loop, [&] { visit(0); });
+    auto second = Registry::attachQuiesceParticipant(loop, [&] { visit(1); });
+    GAMENET_TEST_ASSERT(first.signal() == Result::Accepted);
+    GAMENET_TEST_ASSERT(second.signal() == Result::Accepted);
+    loop.queueInLoop([&] {
+        GAMENET_TEST_ASSERT(calls[0] == 1 && calls[1] == 1);
+        GAMENET_TEST_ASSERT(first.signal() == Result::Accepted);
+        Registry::detach(loop, first);
+        GAMENET_TEST_ASSERT(first.signal() == Result::OwnerUnavailable);
+        GAMENET_TEST_ASSERT(loop.pendingLifecycleNodeCount() == 2);
+        loop.runAfter(0ms, [] { GAMENET_TEST_FAIL("ordinary timer ran after quit"); });
+        loop.quit();
+        GAMENET_TEST_ASSERT(second.signal() == Result::Shutdown);
+    });
+    loop.loop();
+    GAMENET_TEST_ASSERT(calls[0] == 2 && calls[1] == 2);
+    GAMENET_TEST_ASSERT(loop.pendingLifecycleNodeCount() == 0);
+    Registry::detach(loop, second);
+    GAMENET_TEST_ASSERT(loop.attachedLifecycleNodeCount() == 0);
 }
 
 void testActiveDestructionFailsFastWithoutOwnerWait() {
@@ -243,6 +281,7 @@ void testSendCommitBoundary(SendAction action, unsigned entries) {
 }  // namespace
 
 int main() {
+    testDeferredRetriesSurviveDetachAndQuit();
     testRegistrationFailureRollsBackEngine();
     testActiveDestructionFailsFastWithoutOwnerWait();
     for (const auto action : {SendAction::OutsideConsumer, SendAction::NoRearm,

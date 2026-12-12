@@ -288,8 +288,11 @@ No other direct mutation path is allowed for core loop state.
 - Dirty callbacks are budgeted. Remainder/self-signal requests a later loop
   turn through wakeup and never consumes pending-functor capacity
 - Quit transitions Running to Quiescing and seals new external lifecycle
-  admission. The owner continues lifecycle drain and zero-timeout backend poll
-  until both the hub and completion backend are silent
+  admission. The owner continues lifecycle drain and zero-timeout backend
+  polling for ready work. Only the Linux experimental build allows an active
+  quit participant to defer its own submission retry. Only an otherwise idle
+  owner may use the bounded retry deadline in epoll. Deferred nodes stay
+  committed through quit and consume the same dispatch budget when due
 - FinalDraining runs already-accepted functors and committed internal work to a
   fixed point; only then may EventLoop publish Shutdown
 - only Running may transition to Quiescing. Repeated owner or cross-thread

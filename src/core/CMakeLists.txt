@@ -81,6 +81,11 @@ if(GAMENET_BUILD_TESTING)
     target_compile_definitions(gamenet_core PRIVATE GAMENET_INTERNAL_TEST_HOOKS=1)
 endif()
 
+if(GAMENET_ENABLE_EXPERIMENTAL)
+    set_property(SOURCE net/EventLoop.cc APPEND PROPERTY
+        COMPILE_DEFINITIONS GAMENET_INTERNAL_LIFECYCLE_RETRY=1)
+endif()
+
 if(WIN32)
     target_compile_definitions(gamenet_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
     if(GAMENET_BUILD_TESTING)
