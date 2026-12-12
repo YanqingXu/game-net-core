@@ -20,9 +20,12 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -31,6 +34,24 @@
 #include <utility>
 
 using namespace std::chrono_literals;
+
+namespace {
+
+thread_local std::size_t failOnAllocation{};
+
+}  // namespace
+
+void* operator new(std::size_t bytes) {
+    if (failOnAllocation != 0 && --failOnAllocation == 0) throw std::bad_alloc{};
+    if (void* allocation = std::malloc(bytes == 0 ? 1 : bytes)) return allocation;
+    throw std::bad_alloc{};
+}
+
+void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+void operator delete(void* allocation) noexcept { std::free(allocation); }
+void operator delete[](void* allocation) noexcept { ::operator delete(allocation); }
+void operator delete(void* allocation, std::size_t) noexcept { ::operator delete(allocation); }
+void operator delete[](void* allocation, std::size_t) noexcept { ::operator delete(allocation); }
 
 namespace {
 
@@ -99,6 +120,189 @@ uring::IoUringCompletionNotice waitForNotice(
         }
     }
     throw std::runtime_error("timed out waiting for io_uring notice");
+}
+
+void testConstructionFailureClosesRing() {
+    auto listener = makeListener();
+    gamenet::net::EventLoop loop;
+    const auto nextFd = [&] {
+        OwnedFd probe(::dup(listener.fd.get()));
+        GAMENET_TEST_ASSERT(probe.get() >= 0);
+        return probe.get();
+    };
+    const auto available = nextFd();
+    // Fail each successive allocation, including the one after ring setup.
+    for (std::size_t ordinal = 1; ; ++ordinal) {
+        failOnAllocation = ordinal;
+        try {
+            uring::IoUringCompletionEngine engine(&loop);
+            failOnAllocation = 0;
+            GAMENET_TEST_ASSERT(engine.shutdown(0ms) == uring::IoUringShutdownResult::Drained);
+            break;
+        } catch (const std::bad_alloc&) {
+            GAMENET_TEST_ASSERT(failOnAllocation == 0);
+            GAMENET_TEST_ASSERT(nextFd() == available);
+        }
+    }
+    GAMENET_TEST_ASSERT(nextFd() == available);
+}
+
+enum class QueueProbe { Submission, Cancellation, Completion };
+
+void exerciseQueueReuse(QueueProbe probe) {
+    auto listener = makeListener();
+    std::array<int, 2> sockets{};
+    GAMENET_TEST_ASSERT(
+        ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets.data()) == 0);
+    OwnedFd sender(sockets[0]);
+    OwnedFd receiver(sockets[1]);
+    gamenet::net::EventLoop loop;
+    uring::IoUringCompletionEngine engine(
+        &loop, {.entries = 1, .maxOperations = 1, .maxCompletionsPerWait = 1});
+
+    // Positive control: payload preparation may allocate, before publication.
+    failOnAllocation = 1;
+    try {
+        (void)engine.enqueueSend(sender.get(), "x");
+        GAMENET_TEST_FAIL("send payload allocation was not intercepted");
+    } catch (const std::bad_alloc&) {
+        GAMENET_TEST_ASSERT(failOnAllocation == 0);
+        GAMENET_TEST_ASSERT(engine.metrics().operationsAccepted == 0);
+        GAMENET_TEST_ASSERT(engine.metrics().pendingSubmissions == 0);
+    }
+
+    // Three SQEs per pair of rounds exercise both positions at block boundaries.
+    // Keep send admission outside the probe so payload allocations are allowed.
+    constexpr std::size_t rounds = 128;
+    uring::IoUringOperationIdentity previous{};
+    try {
+        for (std::size_t i = 0; i < rounds; ++i) {
+            const bool cancelAccept = i % 2 == 0;
+            failOnAllocation = cancelAccept && probe == QueueProbe::Submission ? 1 : 0;
+            const auto op = cancelAccept ? engine.enqueueAccept(listener.fd.get())
+                                         : engine.enqueueSend(sender.get(), "x");
+            GAMENET_TEST_ASSERT(op.result == uring::IoUringSubmissionResult::Accepted);
+            GAMENET_TEST_ASSERT(op.identity.generation != previous.generation);
+            GAMENET_TEST_ASSERT(engine.flush().submitted == 1);
+            GAMENET_TEST_ASSERT(
+                engine.cancel(previous) == uring::IoUringCancelResult::RejectedInvalid);
+            previous = op.identity;
+            if (cancelAccept) {
+                failOnAllocation = probe == QueueProbe::Cancellation ? 1 : 0;
+                GAMENET_TEST_ASSERT(
+                    engine.cancel(op.identity) == uring::IoUringCancelResult::Accepted);
+                GAMENET_TEST_ASSERT(engine.flush().submitted == 1);
+            }
+            failOnAllocation = probe == QueueProbe::Completion ? 1 : 0;
+            while (engine.metrics().readyNotices == 0 ||
+                   engine.metrics().pendingCancelCompletions != 0) {
+                (void)engine.wait(50ms);
+            }
+            GAMENET_TEST_ASSERT(engine.enqueueAccept(listener.fd.get()).result ==
+                                uring::IoUringSubmissionResult::OperationLimit);
+            auto notice = engine.takeNextNotice();
+            GAMENET_TEST_ASSERT(notice && notice->identity() == op.identity);
+            if (cancelAccept) {
+                GAMENET_TEST_ASSERT(
+                    notice->status() == uring::IoUringCompletionStatus::Cancelled);
+            } else {
+                GAMENET_TEST_ASSERT(
+                    notice->status() == uring::IoUringCompletionStatus::Succeeded);
+                char byte{};
+                GAMENET_TEST_ASSERT(::recv(receiver.get(), &byte, 1, 0) == 1 && byte == 'x');
+            }
+            failOnAllocation = 0;
+        }
+    } catch (const std::bad_alloc&) {
+        // A failed queue append may have already published an SQE or consumed
+        // a CQE. Do not unwind through a potentially unbalanced engine.
+        ::_exit(85);
+    }
+    GAMENET_TEST_ASSERT(engine.shutdown(0ms) == uring::IoUringShutdownResult::Drained);
+    const auto metrics = engine.metrics();
+    GAMENET_TEST_ASSERT(metrics.operationsAccepted == rounds);
+    GAMENET_TEST_ASSERT(metrics.terminalNotices == rounds);
+    GAMENET_TEST_ASSERT(metrics.operationLimitRejections == rounds);
+    GAMENET_TEST_ASSERT(metrics.cancelRequests == rounds / 2 && metrics.cancelCqes == rounds / 2);
+    GAMENET_TEST_ASSERT(metrics.activeOperations == 0 && metrics.pendingSubmissions == 0);
+    GAMENET_TEST_ASSERT(metrics.readyNotices == 0 && metrics.pendingCancelCompletions == 0);
+    GAMENET_TEST_ASSERT(metrics.ownedBytes == 0 && metrics.staleCqes == 0);
+}
+
+void testQueueReuseWithoutAllocation() {
+    bool passed = true;
+    constexpr std::array probes{
+        QueueProbe::Submission, QueueProbe::Cancellation, QueueProbe::Completion};
+    for (const auto probe : probes) {
+        const pid_t child = ::fork();
+        GAMENET_TEST_ASSERT(child >= 0);
+        if (child == 0) {
+            ::alarm(5);
+            exerciseQueueReuse(probe);
+            ::_exit(0);
+        }
+        int status = 0;
+        pid_t waited = -1;
+        do {
+            waited = ::waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        GAMENET_TEST_ASSERT(waited == child);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            const auto* name = probe == QueueProbe::Submission ? "pending submission" :
+                               probe == QueueProbe::Cancellation ? "pending cancel" : "ready notice";
+            std::fprintf(stderr, "%s probe failed (exit=%d, 85 means allocation)\n",
+                         name, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+            passed = false;
+        }
+    }
+    GAMENET_TEST_ASSERT(passed);
+}
+
+void testMixedQueueWrapAndShutdown() {
+    using Cancel = uring::IoUringCancelResult;
+    using Submit = uring::IoUringSubmissionResult;
+    auto listener = makeListener();
+    gamenet::net::EventLoop loop;
+    uring::IoUringCompletionEngine engine(
+        &loop, {.entries = 3, .maxOperations = 5, .maxCompletionsPerWait = 2});
+    GAMENET_TEST_ASSERT(engine.metrics().ringEntries == 4);
+    std::array<uring::IoUringOperationIdentity, 5> ids{};
+    const auto accept = [&](std::size_t index) {
+        const auto op = engine.enqueueAccept(listener.fd.get());
+        GAMENET_TEST_ASSERT(op.result == Submit::Accepted);
+        ids[index] = op.identity;
+    };
+    accept(0);
+    accept(1);
+    accept(2);
+    GAMENET_TEST_ASSERT(engine.flush().submitted == 3);
+
+    // Fill the rounded SQ across its end with both kinds of identity.
+    GAMENET_TEST_ASSERT(engine.cancel(ids[0]) == Cancel::Accepted);
+    accept(3);
+    accept(4);
+    GAMENET_TEST_ASSERT(engine.cancel(ids[1]) == Cancel::Accepted);
+    GAMENET_TEST_ASSERT(engine.cancel(ids[2]) == Cancel::SubmissionQueueFull);
+    GAMENET_TEST_ASSERT(engine.metrics().pendingSubmissions == 4);
+    GAMENET_TEST_ASSERT(engine.flush().submitted == 4);
+    GAMENET_TEST_ASSERT(engine.cancel(ids[2]) == Cancel::Accepted);
+
+    failOnAllocation = 1;
+    GAMENET_TEST_ASSERT(engine.shutdown(2s) == uring::IoUringShutdownResult::Drained);
+    GAMENET_TEST_ASSERT(engine.metrics().readyNotices == ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        auto notice = engine.takeNextNotice();
+        GAMENET_TEST_ASSERT(notice && notice->status() == uring::IoUringCompletionStatus::Cancelled);
+        auto it = std::find(ids.begin(), ids.end(), notice->identity());
+        GAMENET_TEST_ASSERT(it != ids.end());
+        *it = {};
+    }
+    failOnAllocation = 0;
+    GAMENET_TEST_ASSERT(!engine.takeNextNotice());
+    const auto metrics = engine.metrics();
+    GAMENET_TEST_ASSERT(metrics.cancelCqes == ids.size() && metrics.terminalNotices == ids.size());
+    GAMENET_TEST_ASSERT(metrics.pendingSubmissions == 0 && metrics.pendingCancelCompletions == 0);
+    GAMENET_TEST_ASSERT(metrics.activeOperations == 0 && metrics.staleCqes == 0);
 }
 
 void testInvalidOptionsRejected() {
@@ -575,6 +779,9 @@ void testCancelLeaseAndFinalDrain() {
 
 int main() {
     testInvalidOptionsRejected();
+    testConstructionFailureClosesRing();
+    testQueueReuseWithoutAllocation();
+    testMixedQueueWrapAndShutdown();
     testForeignThreadDestructionFailsFast();
     testForeignThreadMutationRejected();
     testFiniteSqRejectsWithoutFallback();

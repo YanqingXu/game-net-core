@@ -99,6 +99,26 @@ lifecycle participant. The Pump never sleeps or waits for a kernel completion.
 `tests/contract/io_engine/test_io_uring_zero_progress_probe.cpp` checks these
 boundaries on a real Linux ring with submission faults confined to the test.
 
+### Fixed submission and notice queues
+
+The owner allocates both queues during Engine construction. Target and cancel
+SQEs share a FIFO sized to the actual SQ capacity returned by the kernel.
+Admission checks both capacities before reserving an SQE. A full SQ or FIFO
+returns `SubmissionQueueFull`. Publication records the encoded identity before
+advancing the SQ tail. A flush removes only the submitted prefix.
+
+The terminal FIFO has `maxOperations` entries. Each active target already
+reserves room for its notice through its operation slot. A cancel CQE uses
+no notice entry. Taking a notice transfers its payload, lease and any accepted
+socket to the caller. Neither FIFO allocates storage after construction,
+including during cancellation, wraparound and shutdown. Payload preparation
+and error reporting have separate allocation requirements.
+
+Target and cancellation CQEs together can exceed the mapped CQ. When the
+kernel signals overflow, the owner returns consumed CQ space and requests a
+nonblocking refill without submitting pending SQEs. The next batch keeps the
+same completion budget, including during shutdown.
+
 ### Operation slot allocation
 
 The Engine keeps a fixed free-slot chain on its EventLoop owner. Successful

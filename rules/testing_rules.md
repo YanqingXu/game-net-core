@@ -302,6 +302,12 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
 - the contract fills the finite native SQ before flush and observes a typed
   `SubmissionQueueFull` without an overflow allocation or fallback, then proves
   accepted work still completes after flush
+- the Engine contract uses allocation failure injection after construction
+  to verify target and cancel publication and terminal notice transfer across
+  repeated queue reuse. It separates payload preparation from queue storage,
+  fills the actual kernel SQ and checks retention across odd notice capacities
+- mixed cancellation during shutdown must drain a burst larger than the
+  mapped CQ and retain each target notice exactly once until taken
 - a pending Recv is canceled during quiesce. The internal ASYNC_CANCEL CQE and
   the target `ECANCELED` CQE are counted separately, the target emits exactly
   one Cancelled notice, its lease remains live until notice transfer, and
