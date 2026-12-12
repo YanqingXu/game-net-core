@@ -26,7 +26,6 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
-#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -362,9 +361,10 @@ void testRestartRestoresConfiguredInitialDelayAndRejectsStaleRetry() {
         unavailable.listenAddress(),
         options);
 
-    std::vector<std::chrono::steady_clock::time_point> attempts;
+    int attempts = 0;
     int retryScheduled = 0;
     bool restartQueued = false;
+    bool restartDelayChecked = false;
     bool stopQueued = false;
     std::function<void()> waitForStopped;
 
@@ -375,7 +375,7 @@ void testRestartRestoresConfiguredInitialDelayAndRejectsStaleRetry() {
         }
 
         loop.runAfter(170ms, [&] {
-            GAMENET_TEST_ASSERT(attempts.size() == 4);
+            GAMENET_TEST_ASSERT(attempts == 4);
             loop.quit();
         });
     };
@@ -384,8 +384,8 @@ void testRestartRestoresConfiguredInitialDelayAndRejectsStaleRetry() {
         [&](const gamenet::net::InetAddress&, gamenet::net::ConnectorEvent event) {
             GAMENET_TEST_ASSERT(loop.isInLoopThread());
             if (event == gamenet::net::ConnectorEvent::ConnectAttempt) {
-                attempts.push_back(std::chrono::steady_clock::now());
-                if (attempts.size() == 4 && !stopQueued) {
+                ++attempts;
+                if (attempts == 4 && !stopQueued) {
                     stopQueued = true;
                     loop.queueInLoop([&] {
                         connector->stop();
@@ -403,6 +403,17 @@ void testRestartRestoresConfiguredInitialDelayAndRejectsStaleRetry() {
                         connector->stop();
                         connector->restart();
                     });
+                } else if (retryScheduled == 3) {
+                    // Bracket the restored 60 ms retry on the same timer queue.
+                    // Deadline order survives a late wakeup and excludes the
+                    // connection timeout preceding RetryScheduled.
+                    loop.runAfter(30ms, [&] {
+                        GAMENET_TEST_ASSERT(attempts == 3);
+                    });
+                    loop.runAfter(90ms, [&] {
+                        GAMENET_TEST_ASSERT(attempts == 4);
+                        restartDelayChecked = true;
+                    });
                 }
             }
         });
@@ -415,13 +426,9 @@ void testRestartRestoresConfiguredInitialDelayAndRejectsStaleRetry() {
     loop.loop();
 
     GAMENET_TEST_ASSERT(restartQueued);
+    GAMENET_TEST_ASSERT(restartDelayChecked);
     GAMENET_TEST_ASSERT(stopQueued);
-    GAMENET_TEST_ASSERT(attempts.size() == 4);
-    const auto restartedDelay =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            attempts[3] - attempts[2]);
-    GAMENET_TEST_ASSERT(restartedDelay >= 25ms);
-    GAMENET_TEST_ASSERT(restartedDelay < 250ms);
+    GAMENET_TEST_ASSERT(attempts == 4);
 }
 
 void testRejectedStopDoesNotSupersedeAcceptedConnect() {

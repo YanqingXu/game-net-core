@@ -109,10 +109,9 @@ cmake -S . -B build-io-uring \
   -DCMAKE_BUILD_TYPE=Debug \
   -DGAMENET_BUILD_TESTING=ON \
   -DGAMENET_ENABLE_EXPERIMENTAL=ON
-cmake --build build-io-uring --target gamenet_io_uring_contracts --parallel
-ctest --test-dir build-io-uring \
-  -R '^contract.io_engine.test_io_uring_(completion_engine|event_loop_pump|tcp_connection_driver|tcp_connection_hub|tcp_connection_hub_capacity|tcp_listener|tcp_connection_adapter|tcp_server|tcp_multi_owner_server|tcp_client)$' \
-  --output-on-failure
+cmake --build build-io-uring --target gamenet_io_uring_contracts gamenet_protocol \
+  gamenet_rpc gamenet_transport gamenet_game_session gamenet_game_logic gamenet_broadcast --parallel
+ctest --test-dir build-io-uring -L experimental --no-tests=error --output-on-failure
 cmake --install build-io-uring --prefix "$PWD/build-io-uring/_install"
 cmake -S tests/cmake/experimental_io_uring_install_consumer \
   -B build-io-uring-install-consumer \

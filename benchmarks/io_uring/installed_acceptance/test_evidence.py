@@ -87,6 +87,25 @@ class EvidenceTests(unittest.TestCase):
         self.contracts(variant.CONTRACTS)
         self.assertEqual(len(variant.validate_contracts(self.root)), 11)
 
+    def test_immediate_control_preserves_the_current_pump_and_evidence_direction(self):
+        # The installed package already batches callback Sends. Exercise the
+        # actual patch against this revision without touching the checkout.
+        repo = Path(__file__).resolve().parents[3]
+        local = self.root / variant.CHANGED_SOURCE
+        local.parent.mkdir(parents=True)
+        original = (repo / variant.CHANGED_SOURCE).read_bytes()
+        local.write_bytes(original)
+        acceptance.command("git", "init", "--quiet", cwd=self.root)
+        acceptance.command("git", "add", "--", variant.CHANGED_SOURCE, cwd=self.root)
+        patch = Path(__file__).resolve().with_name(variant.PATCH)
+        variant.apply_immediate_control(self.root, patch)
+        self.assertNotIn("sendFlushDeferred_", local.read_text(encoding="utf-8"))
+        self.assertIn(b"sendFlushDeferred_", original)
+        with local.open("a", encoding="utf-8") as out:
+            out.write("// unrelated change\n")
+        with self.assertRaises(ValueError):
+            variant.control_diff(self.root, patch)
+
     def test_contract_identity_and_duplicate_rejected(self):
         names = sorted(variant.CONTRACTS)
         for changed in (names[:-1], names + names[:1],

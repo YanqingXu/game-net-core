@@ -69,6 +69,12 @@ jobs:
           ref: ${{ env.PACKAGE_REVISION }}
           path: variant-source
           persist-credentials: false
+      - name: Restore immediate Sends only in the reference checkout
+        if: steps.experiment.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          python3 -B attribution-source/benchmarks/io_uring/installed_acceptance/cpu_variant.py \
+            --prepare-immediate package-source --expected-source "$PACKAGE_REVISION"
       - name: Provision native CPU and syscall observers
         timeout-minutes: 5
         shell: bash
@@ -132,10 +138,6 @@ jobs:
           build="$RUNNER_TEMP/variant-package-build"
           prefix="$RUNNER_TEMP/variant-prefix"
           mkdir -p "$logs"
-          patch="$GITHUB_WORKSPACE/attribution-source/benchmarks/io_uring/installed_acceptance/callback-send-coalescing.patch"
-          git -C variant-source apply --check "$patch"
-          git -C variant-source apply "$patch"
-          git -C variant-source diff --check
           cmake -S variant-source -B "$build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DGAMENET_ENABLE_EXPERIMENTAL=ON \
             -DGAMENET_BUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib \
@@ -149,8 +151,11 @@ jobs:
             2>&1 | tee "$logs/consumer-build.log"
           cmake -S variant-source -B "$build" -DGAMENET_BUILD_TESTING=ON 2>&1 | tee "$logs/contracts-configure.log"
           cmake --build "$build" --target gamenet_io_uring_contracts --parallel 2 2>&1 | tee "$logs/contracts-build.log"
+          # Keep the 11 archive-linked contracts in the attribution manifest.
+          # The separate fault-injected Engine runs in both Linux CI suites.
           ctest --test-dir "$build" -C Release --no-tests=error --output-on-failure \
             --output-junit "$logs/io-uring-contracts.xml" \
+            -E '^contract\.io_engine\.test_io_uring_zero_progress_probe$' \
             -R '^contract\.io_engine\.test_(io_uring_|cross_backend_tcp_semantics$)' \
             2>&1 | tee "$logs/io-uring-contracts.log"
           # Core enables internal hooks for tests. The experimental archive

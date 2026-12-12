@@ -146,6 +146,7 @@ EXPERIMENTAL_VERIFICATION_PATHS = {
     "tests/api/test_experimental_io_uring_api_manifest.py",
     "tests/contract/io_engine/test_io_uring_completion_engine.cpp",
     "tests/contract/io_engine/test_io_uring_event_loop_pump.cpp",
+    "tests/contract/io_engine/test_io_uring_zero_progress_probe.cpp",
     "tests/contract/io_engine/test_io_uring_tcp_connection_driver.cpp",
     "tests/contract/io_engine/test_io_uring_tcp_connection_hub.cpp",
     "tests/contract/io_engine/test_io_uring_tcp_connection_hub_capacity.cpp",

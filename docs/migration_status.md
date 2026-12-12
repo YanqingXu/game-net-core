@@ -739,7 +739,7 @@ the source of truth.
 
 | Formal | Active | Deferred | Legacy | Explicit verification paths |
 | ---: | ---: | ---: | ---: | ---: |
-| 80 | 54 | 15 | 11 | 277 |
+| 80 | 54 | 15 | 11 | 278 |
 
 ## Historical Production-Hardening Evidence
 

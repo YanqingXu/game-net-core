@@ -220,6 +220,9 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
 - dynamic lifecycle attach/detach with committed-notify linearization
 - dirty-set coalescing, generation/ABA rejection, callback self-signal, and
   callback-frame-safe reclamation
+- on IOCP and epoll, a lifecycle callback that detaches itself and a dirty
+  peer before throwing must report Lifecycle once. A Quit policy must drain
+  that committed peer exactly once and release its callback before Shutdown.
 - a dirty population larger than the lifecycle budget self-reschedules while
   ready I/O/timers retain service
 - an active batch larger than its budget survives across owner-loop rounds,
@@ -325,6 +328,9 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
   converge only as drained-after-failure; no failure path may detach the ring
   Channel, release an operation lease, or publish a drained future while any
   Engine obligation or decoded notice remains
+- sustained IOE-X2 submission faults must bound idle retries during Running
+  and quit, deliver a completed prefix independently of the pending suffix,
+  and recover without duplicate notices or abandoned cancellation requests
 - the IOE-X3 contract must use a real established stream socket and prove the
   driver never has more than one Recv and one Send identity active. A message
   callback pauses re-entrantly, peer input remains unread without repost, and

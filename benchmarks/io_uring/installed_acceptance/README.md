@@ -47,8 +47,10 @@ steady window from raw timestamps. The syscall trace follows the server thread
 between its two phase markers. Timing from those observation trials stays out
 of the scored baseline. Stack groups count inclusive samples and can overlap.
 
-The isolated candidate applies `callback-send-coalescing.patch` to a second
-checkout of the same package commit. The owner can stage one Send while
+The candidate uses the clean package commit. The immediate-Send reference
+reverses `callback-send-coalescing.patch` in a separate checkout of that commit.
+Replay checks the resulting diff from immediate to coalesced Sends against
+the original patch. The owner can stage one Send while
 dispatching a completion. The next accepted operation flushes the staged Send
 with its own SQE. Cancellation and the end of dispatch also flush a staged Send.
 The experiment compares both installed packages and an epoll reference in

@@ -376,8 +376,14 @@ EventLoop should explicitly handle:
 - lifecycle callback exceptions follow the internal callback-exception policy,
   preserve later dirty nodes, and still permit detach reclamation
 - Quiescing must not block waiting for completion packets; each pass uses
-  zero-timeout backend polling and a bounded lifecycle drain, then repeats
-  while either side reports progress or an outstanding obligation
+  zero-timeout backend polling and a bounded lifecycle drain while work is
+  ready. In the explicit Linux experimental build only, an active quit
+  participant may defer a failed submission retry to the next shared 1 ms
+  deadline. It remains committed, generation-bound and counted until dispatch.
+  When only deferred retries remain, epoll may idle until that deadline,
+  earlier I/O or a wakeup. In Running an earlier timer also bounds the wait.
+  Quit does not run ordinary timers and cannot pass a pending retry.
+  Default builds and Windows have no delayed lifecycle lane.
 - Shutdown with a non-silent lifecycle hub or retained IOCP completion
   obligation is a contract violation
 
@@ -457,6 +463,8 @@ These extensions must preserve EventLoop as the single-thread scheduling core.
   self-rescheduled rounds without starving a ready Channel or timer
 - callback self-signal is non-recursive and callback detach is reclaimed only
   after its active frame returns
+- a lifecycle exception reported to a Quit policy preserves a detached
+  peer's committed cleanup and releases its captured state during shutdown
 - quit racing committed lifecycle work either drains Accepted work or rejects
   it before commitment; no accepted generation is stranded
 - a source-private quit participant receives exactly one committed callback

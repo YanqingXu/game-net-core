@@ -219,6 +219,20 @@ if(GAMENET_ENABLE_EXPERIMENTAL)
         contract.io_engine.test_io_uring_event_loop_pump
         PROPERTIES LABELS "contract;io_engine;experimental;threading;lifecycle"
     )
+    # Only this executable substitutes the submission syscall. The normal
+    # contracts and installed archive keep the uninstrumented Engine.
+    add_executable(gamenet_io_uring_zero_progress_probe
+        contract/io_engine/test_io_uring_zero_progress_probe.cpp
+        ${PROJECT_SOURCE_DIR}/src/experimental/io_uring/IoUringCompletionEngine.cc
+        ${PROJECT_SOURCE_DIR}/src/experimental/io_uring/IoUringEventLoopPump.cc
+    )
+    target_include_directories(gamenet_io_uring_zero_progress_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_definitions(gamenet_io_uring_zero_progress_probe PRIVATE GAMENET_TEST_IO_URING_SUBMIT=1)
+    target_link_libraries(gamenet_io_uring_zero_progress_probe PRIVATE GameNet::core)
+    add_test(NAME contract.io_engine.test_io_uring_zero_progress_probe
+        COMMAND gamenet_io_uring_zero_progress_probe)
+    set_tests_properties(contract.io_engine.test_io_uring_zero_progress_probe
+        PROPERTIES LABELS "contract;io_engine;experimental;threading;lifecycle;fault_injection" TIMEOUT 10)
     add_executable(
         gamenet_io_uring_tcp_connection_driver_contract
         ${CMAKE_CURRENT_SOURCE_DIR}/contract/io_engine/test_io_uring_tcp_connection_driver.cpp
@@ -382,6 +396,7 @@ if(GAMENET_ENABLE_EXPERIMENTAL)
     add_custom_target(gamenet_io_uring_contracts DEPENDS
         gamenet_io_uring_contract
         gamenet_io_uring_event_loop_pump_contract
+        gamenet_io_uring_zero_progress_probe
         gamenet_io_uring_tcp_connection_driver_contract
         gamenet_io_uring_tcp_connection_hub_contract
         gamenet_io_uring_tcp_connection_hub_capacity_contract

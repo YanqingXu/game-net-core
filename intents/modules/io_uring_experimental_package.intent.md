@@ -80,6 +80,25 @@ of a re-armed Recv, multiple submissions, contained exceptions, cancellation of
 Send, quiesce, and SQ capacity one. The installed consumer exercises byte-exact
 echo and accepted-output retirement during slow-reader shutdown.
 
+### Repeated submission failure
+
+An interrupted enter retries inline for at most eight total attempts. A
+successful retry retains normal admission. Exhaustion, another native error
+or a zero-progress submission seals Pump admission. Only the prefix consumed
+by the kernel may leave the pending queue. Repeated failures
+must retain the remaining targets, cancellation requests and leases. The
+owner must still deliver completed targets and dispatch unrelated ready I/O,
+timers and accepted functors while its EventLoop is Running. A reentrant quit
+keeps the stop future pending until physical drain. Recovery delivers one
+terminal notice per accepted
+identity and publishes `DrainedAfterFailure` once. Permanent lack of progress
+does not grant permission to discard work or report a successful stop.
+After immediate recovery fails, the owner defers retries through the existing
+lifecycle participant. The Pump never sleeps or waits for a kernel completion.
+
+`tests/contract/io_engine/test_io_uring_zero_progress_probe.cpp` checks these
+boundaries on a real Linux ring with submission faults confined to the test.
+
 ### Operation slot allocation
 
 The Engine keeps a fixed free-slot chain on its EventLoop owner. Successful

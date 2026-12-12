@@ -65,6 +65,10 @@ def check_variant_build(root, main_prefix, variant_prefix):
         acceptance.require(all(core[key] == variant[key] for key in keys), "compiler or flags changed")
     patch = (root / "variant" / PATCH).read_text(encoding="utf-8")
     actual = (root / "variant/source.diff").read_text(encoding="utf-8")
+    check_delta(patch, actual)
+
+
+def check_delta(patch, actual):
     headers = f"--- a/{CHANGED_SOURCE}\n+++ b/{CHANGED_SOURCE}\n"
     start = actual.index(headers)
     def edits(diff):
@@ -74,6 +78,21 @@ def check_variant_build(root, main_prefix, variant_prefix):
                        and actual.startswith(f"diff --git a/{CHANGED_SOURCE} b/{CHANGED_SOURCE}\n")
                        and actual.count("\ndiff --git ") == 0 and edits(actual[start:]) == edits(patch),
                        "applied code differs from the isolated Send-flush change")
+
+
+def control_diff(source, patch):
+    # Keep the evidence in immediate -> coalesced order for existing replays.
+    actual = subprocess.check_output(["git", "diff", "-R", "--src-prefix=b/", "--dst-prefix=a/",
+                                      "--no-ext-diff", "--no-textconv", "--", CHANGED_SOURCE], cwd=source)
+    check_delta(patch.read_text(encoding="utf-8"), actual.decode("utf-8"))
+    return actual
+
+
+def apply_immediate_control(source, patch):
+    # The candidate already coalesces Sends. Only the reference checkout changes.
+    subprocess.run(["git", "apply", "--reverse", "-C1", str(patch.resolve())], cwd=source, check=True)
+    acceptance.command("git", "diff", "--check", cwd=source)
+    control_diff(source, patch)
 
 
 def validate_contracts(root):
@@ -129,20 +148,18 @@ def summarize(root, cpus):
 def collect(args):
     root = args.output.resolve()
     host = acceptance.native_host(root)
-    core = acceptance.revision(args.source.resolve())
-    working_variant = args.variant_source.resolve()
-    variant = acceptance.command("git", "rev-parse", "HEAD", cwd=working_variant)
+    control = args.source.resolve()
+    core = acceptance.command("git", "rev-parse", "HEAD", cwd=control)
+    variant = acceptance.revision(args.variant_source.resolve())
     consumer_dir = Path(__file__).resolve().parent
     consumer = acceptance.revision(consumer_dir)
     acceptance.require(core == variant == args.expected_source and consumer == os.getenv("GITHUB_SHA", consumer),
                        "unexpected checkout for the paired comparison")
-    status = acceptance.command("git", "status", "--porcelain", cwd=working_variant)
-    acceptance.require(status == f"M {CHANGED_SOURCE}", "expected only one modified candidate source file")
+    status = acceptance.command("git", "status", "--porcelain", cwd=control)
+    acceptance.require(status == f"M {CHANGED_SOURCE}", "expected only one modified reference source file")
+    acceptance.command("git", "diff", "--cached", "--exit-code", cwd=control)
     (root / "variant" / PATCH).write_bytes((consumer_dir / PATCH).read_bytes())
-    # Preserve the Git diff so replay can compare it to the intended patch.
-    actual = subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-textconv", "--", CHANGED_SOURCE],
-                                     cwd=working_variant)
-    (root / "variant/source.diff").write_bytes(actual)
+    (root / "variant/source.diff").write_bytes(control_diff(control, consumer_dir / PATCH))
     acceptance.write_json(root / "host.json", host)
 
     main_prefix, variant_prefix = args.prefix.resolve(), args.variant_prefix.resolve()
@@ -201,7 +218,9 @@ def verify(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-output", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-output", type=Path)
+    mode.add_argument("--prepare-immediate", type=Path)
     arguments = ("output", "source", "package-build", "consumer-build", "prefix",
                  "variant-source", "variant-package-build", "variant-consumer-build", "variant-prefix")
     for name in arguments:
@@ -209,6 +228,11 @@ def main():
     parser.add_argument("--expected-source")
     parser.add_argument("--expected-consumer")
     args = parser.parse_args()
+    if args.prepare_immediate:
+        acceptance.require(acceptance.revision(args.prepare_immediate) == args.expected_source,
+                           "unexpected reference checkout")
+        apply_immediate_control(args.prepare_immediate, Path(__file__).resolve().with_name(PATCH))
+        return
     if args.verify_output:
         acceptance.check_revisions(profiling.read_json(args.verify_output / "manifest.json"),
                                    args.expected_source, args.expected_consumer)

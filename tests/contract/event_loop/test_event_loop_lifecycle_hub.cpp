@@ -1,6 +1,7 @@
 // Copyright 2026 Yanqing Xu
 // SPDX-License-Identifier: Apache-2.0
 
+#include "gamenet/core/net/CallbackException.h"
 #include "gamenet/core/net/EventLoop.h"
 #include "gamenet/core/net/PostResult.h"
 
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -234,6 +236,52 @@ void testLifecycleNotifyQuitLinearization() {
     }
 }
 
+void testLifecycleExceptionQuitsWithoutLosingCommittedWork() {
+    using namespace gamenet::net;
+    EventLoop loop(EventLoopOptions{
+        .maxLifecycleNodes = 2,
+        .maxLifecycleCallbacksPerIteration = 1,
+    });
+
+    int reports = 0;
+    int drained = 0;
+    loop.setCallbackExceptionHandler([&](const EventLoopCallbackException& failure) {
+        GAMENET_TEST_ASSERT(loop.isInLoopThread());
+        GAMENET_TEST_ASSERT(failure.source == EventLoopCallbackSource::Lifecycle);
+        GAMENET_TEST_ASSERT(failure.exception != nullptr);
+        ++reports;
+        return EventLoopCallbackExceptionAction::Quit;
+    });
+
+    auto lease = std::make_shared<int>(0);
+    std::weak_ptr<int> retained = lease;
+    auto cleanup = LifecycleRegistry::attach(loop, [&, lease] {
+        GAMENET_TEST_ASSERT(loop.isInLoopThread());
+        GAMENET_TEST_ASSERT(loop.phase() == EventLoopPhase::Quiescing);
+        GAMENET_TEST_ASSERT(reports == 1);
+        drained = ++*lease;
+    });
+    lease.reset();
+
+    EventLoopLifecycleSource failing;
+    failing = LifecycleRegistry::attach(loop, [&] {
+        // Detach both the active and the dirty generation before unwinding.
+        GAMENET_TEST_ASSERT(cleanup.signal() == PostResult::Accepted);
+        LifecycleRegistry::detach(loop, cleanup);
+        LifecycleRegistry::detach(loop, failing);
+        GAMENET_TEST_ASSERT(!retained.expired());
+        throw std::runtime_error("lifecycle failure before cleanup");
+    });
+    GAMENET_TEST_ASSERT(failing.signal() == PostResult::Accepted);
+    loop.loop();
+
+    GAMENET_TEST_ASSERT(reports == 1 && loop.callbackExceptionCount() == 1);
+    GAMENET_TEST_ASSERT(drained == 1 && retained.expired());
+    GAMENET_TEST_ASSERT(loop.pendingLifecycleNodeCount() == 0);
+    GAMENET_TEST_ASSERT(loop.attachedLifecycleNodeCount() == 0);
+    GAMENET_TEST_ASSERT(loop.phase() == EventLoopPhase::Shutdown);
+}
+
 void testQuiesceParticipantIsCommittedByFirstQuit() {
     gamenet::net::EventLoop loop(gamenet::net::EventLoopOptions{
         .maxPendingFunctors = 1,
@@ -284,6 +332,7 @@ int main() {
     testCommittedNotifySurvivesDetachAndSaturation();
     testLifecycleCapacityGenerationAndBudgetedSelfSignal();
     testLifecycleNotifyQuitLinearization();
+    testLifecycleExceptionQuitsWithoutLosingCommittedWork();
     testQuiesceParticipantIsCommittedByFirstQuit();
     return 0;
 }

@@ -38,6 +38,10 @@ public:
         EventLoop& loop,
         EventLoop::Functor callback);
 
+    // Linux experimental build only. The currently dispatching quit
+    // participant may request another turn after a failed submission.
+    static bool deferActiveRetry(EventLoop& loop) noexcept;
+
     static void detach(
         EventLoop& loop,
         const EventLoopLifecycleSource& source) {

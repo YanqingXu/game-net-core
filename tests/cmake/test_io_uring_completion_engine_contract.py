@@ -163,6 +163,9 @@ def main() -> None:
     )
 
     cmake_text = experimental_cmake.read_text(encoding="utf-8")
+    assert "GAMENET_TEST_IO_URING_SUBMIT" not in cmake_text + root_text, (
+        "submission injection must stay in the isolated contract executable"
+    )
     require(cmake_text, "add_library(gamenet_experimental_io_uring STATIC", experimental_cmake)
     require(cmake_text, "add_library(GameNet::experimental_io_uring ALIAS", experimental_cmake)
     require(cmake_text, "IoUringTcpConnectionHub.cc", experimental_cmake)
@@ -415,6 +418,8 @@ def main() -> None:
     require(tests_text, "if(GAMENET_ENABLE_EXPERIMENTAL)", tests_cmake)
     require(tests_text, "gamenet_io_uring_contract", tests_cmake)
     require(tests_text, "gamenet_io_uring_event_loop_pump_contract", tests_cmake)
+    require(tests_text, "gamenet_io_uring_zero_progress_probe PRIVATE GAMENET_TEST_IO_URING_SUBMIT=1", tests_cmake)
+    require(tests_text, "contract.io_engine.test_io_uring_zero_progress_probe", tests_cmake)
     require(tests_text, "gamenet_io_uring_tcp_connection_driver_contract", tests_cmake)
     require(tests_text, "gamenet_io_uring_tcp_connection_hub_contract", tests_cmake)
     require(
