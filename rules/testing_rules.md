@@ -220,6 +220,9 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
 - dynamic lifecycle attach/detach with committed-notify linearization
 - dirty-set coalescing, generation/ABA rejection, callback self-signal, and
   callback-frame-safe reclamation
+- on IOCP and epoll, a lifecycle callback that detaches itself and a dirty
+  peer before throwing must report Lifecycle once. A Quit policy must drain
+  that committed peer exactly once and release its callback before Shutdown.
 - a dirty population larger than the lifecycle budget self-reschedules while
   ready I/O/timers retain service
 - an active batch larger than its budget survives across owner-loop rounds,

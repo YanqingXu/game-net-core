@@ -463,6 +463,8 @@ These extensions must preserve EventLoop as the single-thread scheduling core.
   self-rescheduled rounds without starving a ready Channel or timer
 - callback self-signal is non-recursive and callback detach is reclaimed only
   after its active frame returns
+- a lifecycle exception reported to a Quit policy preserves a detached
+  peer's committed cleanup and releases its captured state during shutdown
 - quit racing committed lifecycle work either drains Accepted work or rejects
   it before commitment; no accepted generation is stranded
 - a source-private quit participant receives exactly one committed callback
