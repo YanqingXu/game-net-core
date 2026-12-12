@@ -5,6 +5,12 @@ name: core-benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      study:
+        description: Profile B experiment on the diagnostic branch
+        type: choice
+        options: [paced, closed-loop]
+        default: paced
 
 permissions:
   contents: read
@@ -63,11 +69,22 @@ jobs:
             gamenet_multi_io_queued_benchmark gnt_contract_runtime_model_e81f64a8fb
           ctest --test-dir out/build --output-on-failure --no-tests=error \
             -R '^contract[.]runtime_model[.]test_network_logic_split_profile$'
-      - name: Test isolated candidate and compare four arms
+      - name: Test fixed owner storage
+        run: python3 "$DIAG/build.py" . out/build out/bin
+      - name: Compare paced clients and a paused reader
+        if: inputs.study != 'closed-loop'
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$DIAG/build.py" . out/build out/bin
+          python3 "$DIAG/paced/build_paced.py" out/build out/bin out/paced
+          python3 "$DIAG/paced/study.py" out/evidence out/paced
+          test -z "$(git status --porcelain)"
+          (cd out/evidence && sha256sum *.csv *.json *.txt paced/* slow/* > SHA256SUMS)
+      - name: Compare closed-loop clients
+        if: inputs.study == 'closed-loop'
+        shell: bash
+        run: |
+          set -euo pipefail
           cp out/bin/build.json out/evidence/
           python3 "$DIAG/measure.py" . out/bin out/evidence
           python3 "$DIAG/analyze.py" . out/evidence
