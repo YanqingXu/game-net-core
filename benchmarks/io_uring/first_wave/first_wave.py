@@ -1,7 +1,7 @@
 # Copyright 2026 Yanqing Xu
 # SPDX-License-Identifier: Apache-2.0
 
-"""Replay the first round of each churn wave against the same routes 99 rounds later."""
+"""Compare each replacement round with the following 99 rounds on the same routes."""
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -101,7 +101,7 @@ def samples(stream):
         yield entry
 
 
-def stack_groups(stream, windows):
+def stack_groups(stream, windows, categories=CATEGORIES):
     # perf and steady_clock both use CLOCK_MONOTONIC. Exclude all snapshots,
     # connection setup, initial 100 rounds, poll/read time and cleanup.
     begins = [w[0] for w in windows]
@@ -123,7 +123,7 @@ def stack_groups(stream, windows):
             out["user"] += 1
         out["leaf " + leaf] += 1
         stack = "\n".join(name for name, _ in frames)
-        for category, pattern in CATEGORIES.items():
+        for category, pattern in categories.items():
             if pattern.search(stack):
                 out[category] += 1
     return dict(groups)

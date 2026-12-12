@@ -1,0 +1,31 @@
+{
+  "driver": "6febc4b747233a0cf57426bc4ca8cc5a641406a7",
+  "hosts": [
+    {
+      "affinity": [
+        0,
+        2
+      ],
+      "attempt": "1",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "kernel": "7.0.0-1020-azure",
+      "manifest_sha256": "144b83aaa0abdb328d1da083bb3fff8921a119d9b059c681b7f33d161e69d359",
+      "repeat": 1,
+      "workflow": "48977469689"
+    },
+    {
+      "affinity": [
+        0,
+        2
+      ],
+      "attempt": "1",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "kernel": "7.0.0-1020-azure",
+      "manifest_sha256": "232cd7b78498f9495f3869abaa881f10ac2802c55a5a18c8b8224db1376b4f3f",
+      "repeat": 2,
+      "workflow": "48977469689"
+    }
+  ],
+  "observer": "6505e753a135f5141122f3b30851fd6a7e3c8303",
+  "source": "7e6bc57396e3b6a6e09438bb159b8c88e8e38e16"
+}
