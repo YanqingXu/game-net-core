@@ -7,6 +7,7 @@
 import unittest
 
 import hub_scheduler as probe
+from hub_scheduler_table import wave_contrast
 
 
 class SchedulerTests(unittest.TestCase):
@@ -52,6 +53,15 @@ class SchedulerTests(unittest.TestCase):
         probe.check_calibration([[50000, 1000, 3], [40000, 5000, 4]])
         with self.assertRaises(ValueError):
             probe.check_calibration([[50000, 0, 3], [40000, 0, 4]])
+
+    def test_first_round_is_compared_with_its_own_wave(self):
+        data = [9999] * 100
+        for first, later in [(12, 10), (95, 90), (600, 590), (110, 1000)]:
+            data.extend([first] + [later] * 99)
+        # Median of paired differences is independent of the initial block.
+        self.assertEqual(wave_contrast(data), (102.5, 340, 3.5))
+        with self.assertRaises(ValueError):
+            wave_contrast(data[:-1])
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ jobs:
       matrix:
         repeat: [1, 2]
     env:
+      # Pin the benchmark package separately from the two library revisions.
+      PACKAGE_REVISION: ${{ github.sha }}
       BASELINE: f016487e2b100e76d0c157e295bb7c26f60056ab
       CANDIDATE: 43dc6d8a78b8751e2b85cea71f8283f95326d0af
       REPEAT: ${{ matrix.repeat }}
@@ -34,6 +36,7 @@ jobs:
       - name: Check out isolated benchmark harness
         uses: actions/checkout@v4
         with:
+          ref: ${{ env.PACKAGE_REVISION }}
           path: harness
           persist-credentials: false
       - name: Check out the exact main baseline
