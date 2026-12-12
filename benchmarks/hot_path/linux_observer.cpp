@@ -1,8 +1,10 @@
 // Copyright 2026 Yanqing Xu
 // SPDX-License-Identifier: Apache-2.0
 
-// The parent observes one child from exec through exit. Only the allocation
-// probe runs inside the benchmark. No sampling thread touches the EventLoop.
+// The parent owns the perf events. Only the allocation and copy wrappers
+// run inside the benchmark. No sampling thread touches the EventLoop.
+#include "probe_report.h"
+
 #include <linux/perf_event.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -13,6 +15,7 @@
 
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -53,7 +56,8 @@ struct Counter {
         attr.disabled = 1;
         attr.enable_on_exec = 1;
         attr.inherit = 1;
-        attr.exclude_kernel = 1;
+        // Kernel tracepoints would otherwise omit the events being counted.
+        attr.exclude_kernel = type != PERF_TYPE_TRACEPOINT;
         attr.exclude_hv = 1;
         attr.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
         fd = static_cast<int>(::syscall(SYS_perf_event_open, &attr, child, -1, -1, PERF_FLAG_FD_CLOEXEC));
@@ -79,21 +83,50 @@ struct Counter {
     }
 };
 
-Cost readAllocations(int fd) {
-    Cost cost{"allocations"};
+Counter tracepoint(const char* key, const char* event) {
+    // IDs are kernel-specific. Only fall back for a missing mount or event.
+    Counter counter{{key}, PERF_TYPE_TRACEPOINT, 0};
+    for (const char* mount : {"/sys/kernel/tracing/events/", "/sys/kernel/debug/tracing/events/"}) {
+        const auto path = std::string(mount) + event + "/id";
+        auto* file = std::fopen(path.c_str(), "r");
+        if (!file) {
+            if (errno == ENOENT) continue;
+            counter.cost.error("tracefs open", errno);
+            return counter;
+        }
+        char buffer[32];
+        auto length = std::fread(buffer, 1, sizeof(buffer), file);
+        const bool complete = std::feof(file) && !std::ferror(file);
+        std::fclose(file);
+        if (length && buffer[length - 1] == '\n') --length;
+        std::uint32_t id{};
+        const auto [end, error] = std::from_chars(buffer, buffer + length, id);
+        if (!complete || error != std::errc{} || end != buffer + length || !id) {
+            counter.cost.reason = "invalid tracefs event ID";
+        } else {
+            counter.config = id;
+        }
+        return counter;
+    }
+    counter.cost.reason = "tracefs event ID not found";
+    return counter;
+}
+
+std::array<Cost, 2> readProbe(int fd) {
+    hp0::ProbeReport report{};
     // An unrelated child may have no probe, or have passed the pipe to a
     // descendant. Accept only a single complete report followed by EOF.
     char extra;
-    if (::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 ||
-        readOnce(fd, &cost.value, sizeof(cost.value)) != sizeof(cost.value) ||
-        readOnce(fd, &extra, 1) != 0) {
-        cost.reason = "missing or invalid HP0 allocation report";
-    }
+    const bool valid = ::fcntl(fd, F_SETFL, O_NONBLOCK) == 0 &&
+        readOnce(fd, &report, sizeof(report)) == sizeof(report) &&
+        report.magic == hp0::kProbeMagic && readOnce(fd, &extra, 1) == 0;
     ::close(fd);
-    return cost;
+    const auto* reason = valid ? "" : "missing or invalid HP0 allocation and copy report";
+    return {Cost{"allocations", report.allocations, reason},
+            Cost{"copied_bytes", report.copiedBytes, reason}};
 }
 
-bool publish(const char* path, const std::array<Cost, 4>& costs) {
+bool publish(const char* path, const std::array<Cost, 7>& costs) {
     // All names and reason text are fixed ASCII plus decimal errno values.
     std::string json = R"({"schema":"gamenet.hot_path_observation.v1","costs":{)";
     for (const auto& cost : costs) {
@@ -101,7 +134,7 @@ bool publish(const char* path, const std::array<Cost, 4>& costs) {
         json += cost.reason.empty() ? std::to_string(cost.value) : "null";
         json += ',';
     }
-    json += R"("copied_bytes":null,"syscalls":null,"wakeups":null,"generic_posts":null,)"
+    json += R"("generic_posts":null,)"
             R"("handoffs":null,"latency_p50_us":null,"latency_p99_us":null,"latency_p999_us":null,)"
             R"("queue_age_max_us":null,"rss_bytes":null,"overload_recovery_ms":null,)"
             R"("shutdown_convergence_us":null},"unavailable":{)";
@@ -162,14 +195,18 @@ int main(int argc, char** argv) {
 
     ::close(gate[0]);
     ::close(report[1]);
-    // Separate events let one unsupported PMU event fail independently.
+    // Each event is independent of availability and scheduling of the rest.
     Counter events[]{
         {{"cycles"}, PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES},
         {{"instructions"}, PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS},
         {{"llc_load_misses"}, PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_LL |
             (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16)},
+        tracepoint("syscalls", "raw_syscalls/sys_enter"),
+        tracepoint("wakeups", "sched/sched_waking"),
     };
-    for (auto& event : events) event.attach(child);
+    for (auto& event : events) {
+        if (event.cost.reason.empty()) event.attach(child);
+    }
     ::close(gate[1]);  // EOF releases the child only after all attach attempts.
     int status{};
     while (::waitpid(child, &status, 0) < 0) {
@@ -182,7 +219,9 @@ int main(int argc, char** argv) {
     if (WEXITSTATUS(status) != 0) return WEXITSTATUS(status);
 
     for (auto& event : events) event.finish();
-    if (!publish(argv[2], {events[0].cost, events[1].cost, events[2].cost, readAllocations(report[0])})) {
+    const auto [allocations, copies] = readProbe(report[0]);
+    if (!publish(argv[2], {events[0].cost, events[1].cost, events[2].cost,
+                           allocations, copies, events[3].cost, events[4].cost})) {
         std::perror("observer output");
         return 1;
     }

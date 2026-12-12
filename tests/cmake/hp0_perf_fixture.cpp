@@ -10,7 +10,35 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <string_view>
+
+extern "C" FILE* __real_fopen(const char*, const char*);
+
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
+    const std::string_view name(path);
+    if (!name.starts_with("/sys/kernel/")) return __real_fopen(path, mode);
+    static char enter[] = "801\n";
+    static char waking[] = "802\n";
+    static char invalid[] = "802junk\n";
+    if (name.ends_with("/events/raw_syscalls/sys_enter/id")) {
+        if (std::getenv("HP0_TEST_TRACE_DENIED")) {
+            errno = EACCES;
+            return nullptr;
+        }
+        return ::fmemopen(enter, sizeof(enter) - 1, "r");
+    }
+    if (name.ends_with("/events/sched/sched_waking/id")) {
+        if (name.starts_with("/sys/kernel/tracing/")) {
+            errno = ENOENT;  // Exercise the alternate tracefs mount.
+            return nullptr;
+        }
+        if (std::getenv("HP0_TEST_PERF_FAILURES")) return ::fmemopen(invalid, sizeof(invalid) - 1, "r");
+        return ::fmemopen(waking, sizeof(waking) - 1, "r");
+    }
+    std::abort();
+}
 
 extern "C" long __wrap_syscall(long call, ...) {
     if (call != SYS_perf_event_open) std::abort();
@@ -20,14 +48,22 @@ extern "C" long __wrap_syscall(long call, ...) {
     const auto pid = va_arg(args, int);
     va_end(args);
     if (pid <= 0 || pid == ::getpid() || !event->disabled || !event->enable_on_exec ||
-        !event->inherit || !event->exclude_kernel || !event->exclude_hv ||
+        !event->inherit || !event->exclude_hv ||
+        event->exclude_kernel != (event->type != PERF_TYPE_TRACEPOINT) ||
         event->read_format != (PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING)) {
         std::abort();
     }
     std::uint64_t sample[3]{0, 100, 100};
     const bool fail = std::getenv("HP0_TEST_PERF_FAILURES") != nullptr;
     auto bytes = sizeof(sample);
-    if (event->type == PERF_TYPE_HARDWARE && event->config == PERF_COUNT_HW_CPU_CYCLES) {
+    if (event->type == PERF_TYPE_TRACEPOINT) {
+        if (event->config != 801 && event->config != 802) std::abort();
+        if (fail) {
+            errno = EACCES;
+            return -1;
+        }
+        sample[0] = event->config == 801 ? 101 : 23;
+    } else if (event->type == PERF_TYPE_HARDWARE && event->config == PERF_COUNT_HW_CPU_CYCLES) {
         if (fail) {
             errno = EACCES;
             return -1;

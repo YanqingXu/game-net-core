@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <string_view>
@@ -17,6 +18,19 @@ thread_local void* volatile pointer;
 
 void exercise(std::string_view mode) {
     if (mode == "control") return;
+    if (mode == "copy") {
+        // Keep both external calls visible in Release without changing the
+        // optimization flags of the actual benchmark binaries.
+        auto* volatile copy = &std::memcpy;
+        auto* volatile move = &std::memmove;
+        char data[13];
+        if (copy(data, "abcdefghijklm", 13) != data ||
+            move(data + 4, data, 9) != data + 4 ||
+            std::string_view(data, sizeof(data)) != "abcdabcdefghi") {
+            std::abort();
+        }
+        return;
+    }
     if (mode == "failure") {
         volatile std::size_t impossible = std::numeric_limits<std::size_t>::max();
         pointer = ::operator new(impossible, std::nothrow);
@@ -48,7 +62,7 @@ void exercise(std::string_view mode) {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string_view mode(argv[1]);
-    if (mode != "control" && mode != "allocate" && mode != "failure") return 2;
+    if (mode != "control" && mode != "allocate" && mode != "failure" && mode != "copy") return 2;
     pthread_t worker;
     auto run = [](void* argument) -> void* {
         exercise(static_cast<char*>(argument));

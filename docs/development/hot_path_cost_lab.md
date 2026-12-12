@@ -88,9 +88,9 @@ scenario's preregistered `required_costs` remains `null`. Linux observers may
 use `perf stat` plus allocation/copy probes. Windows observers may use the
 reviewed PMC/ETW equivalent. Observer executable hashes are part of the ledger.
 
-## Linux development observer (P0-1)
+## Linux development observer (P0-1 and P0-2)
 
-This opt-in executable implements four costs for the six registered scenarios.
+This opt-in executable implements seven costs for the six registered scenarios.
 Use Linux LP64, GCC or Clang, a GNU-compatible linker with `--wrap`, static
 project libraries, and Python 3.10 or newer. The lifetime test uses Linux
 pidfds. The observer and fixtures are absent from ordinary builds and installs.
@@ -137,18 +137,36 @@ python3 -B tools/validate_hot_path_cost.py --input out/hp0-observed/hot-path-cos
   nothrow C++ allocation entry points referenced by benchmark objects and
   linked static archives. It includes startup and shutdown through the probe's
   exit report. Direct C allocation, inlined calls and allocations internal to
-  shared libraries are outside the count. An inherited pipe carries one count
-  per process. A missing, short or duplicate report never becomes a zero.
-- The shared atomic increment and the reporting code have a measurement cost.
+  shared libraries are outside the count.
+- `copied_bytes` sums byte lengths from external `memcpy` and `memmove`
+  calls in the same linked objects across all threads. Each move contributes
+  its requested length once, even if the ranges overlap. This excludes
+  inline copies, shared-library internals, kernel transfers and `memset`.
+  The two totals share one versioned pipe record. Rebuild all four children
+  with this observer. Missing, malformed, old or duplicate reports leave both
+  fields unavailable.
+- `syscalls` counts [raw_syscalls/sys_enter](https://github.com/torvalds/linux/blob/master/include/trace/events/syscalls.h)
+  events, including attempts that return errors. `wakeups` counts
+  [sched/sched_waking](https://github.com/torvalds/linux/blob/master/include/trace/events/sched.h)
+  events in the waking context of the measured tasks. Targets can be outside
+  the benchmark. Incoming wakeups, context switches, eventfd writes and
+  logical posts are different measurements. The observer records counts
+  only. No syscall arguments, target identities or payloads are collected.
+  Both events inherit across threads and cover exec through exit, including
+  startup and report delivery. Tracefs must expose the event IDs and the
+  host must allow perf access to kernel tracepoints. A failure affects only
+  that event. Review each sample's `unavailable` map before interpreting it.
+- Shared atomic increments and the reporting code have a measurement cost.
   Compare like-for-like instrumented builds only. Use a separate build with
   the observer disabled for uninstrumented timings. The synthetic perf reader
   is linked only into a contract fixture. Never pass that fixture to the runner.
 
 A development ledger can validate with unavailable counters. Hardware support
 and permissions must be verified on the intended native runner. Even with all
-four counters available, fourteen other required measurements per round
-remain across the six scenarios. The fixed-lab preflight and promotion
-requirements below are unchanged.
+seven counters available, two required values per round still need separate
+evidence. They are broadcast `generic_posts` and overload recovery
+`shutdown_convergence_us`. The registered inventory, fixed-lab preflight
+and promotion requirements below are unchanged.
 
 ## Laboratory preflight
 

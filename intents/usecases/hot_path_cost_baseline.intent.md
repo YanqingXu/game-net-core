@@ -70,6 +70,19 @@ allocation calls from its executables and static objects. Count throwing,
 nothrow, array and aligned forms across threads. Shared-library internals,
 inlined calls and direct C allocation are outside this metric. An uninstrumented
 child has no allocation observation. A normal exit reporting zero is distinct.
+The same opt-in objects count bytes requested from external memcpy and
+memmove calls across threads, including overlapping moves. Kernel copies,
+inlined operations and shared-library internals are outside this count.
+Both totals travel in one versioned report. An incomplete, duplicate or
+incompatible report supplies neither value.
+
+System calls count raw_syscalls/sys_enter events in the observed tasks.
+Wakeups count sched/sched_waking events in the waking context of those
+tasks. This measures wake activity initiated in that context, including
+targets outside the benchmark. It is independent of the generic post count
+and does not count incoming wakeups or context switches. Use the kernel
+event IDs on the executing host. Missing IDs and unavailable counters
+leave each affected value null without dropping independent observations.
 
 The observer owns its child, event descriptors and allocation pipe until
 reap. It measures user-mode cycles, instructions and LLC read misses from exec
