@@ -22,13 +22,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -86,7 +86,7 @@ IoUringOperationIdentity decodeIdentity(std::uint64_t value) noexcept {
     };
 }
 
-bool isCancelCqe(std::uint64_t value) noexcept {
+bool isCancelIdentity(std::uint64_t value) noexcept {
     return (value & kCancelCqeBit) != 0;
 }
 
@@ -95,6 +95,42 @@ int boundedPollTimeout(std::chrono::milliseconds timeout) noexcept {
     if (timeout.count() >= INT_MAX) return INT_MAX;
     return static_cast<int>(timeout.count());
 }
+
+// Owner-only. Admission reserves space before publication, so an overflow
+// here would lose an already accepted kernel or consumer obligation.
+template <typename T>
+class FixedQueue {
+    static_assert(std::is_nothrow_move_constructible_v<T>);
+    static_assert(std::is_nothrow_move_assignable_v<T>);
+
+public:
+    explicit FixedQueue(std::size_t capacity = 0) : entries_(capacity) {}
+
+    std::size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    bool full() const noexcept { return size_ == entries_.size(); }
+
+    void push(T value) noexcept {
+        if (full()) std::terminate();
+        entries_[tail_] = std::move(value);
+        if (++tail_ == entries_.size()) tail_ = 0;
+        ++size_;
+    }
+
+    T pop() noexcept {
+        if (empty()) std::terminate();
+        auto value = std::move(entries_[head_]);
+        if (++head_ == entries_.size()) head_ = 0;
+        --size_;
+        return value;
+    }
+
+private:
+    std::vector<T> entries_;
+    std::size_t head_{};
+    std::size_t tail_{};
+    std::size_t size_{};
+};
 
 }  // namespace
 
@@ -116,17 +152,13 @@ public:
         std::size_t reservedBytes{};
     };
 
-    struct PendingSubmission {
-        std::uint64_t userData{};
-        bool cancel{};
-    };
-
     IoUringCompletionEngineImpl(
         gamenet::net::EventLoop* ownerLoop,
         IoUringCompletionEngineOptions options)
         : ownerLoop_(ownerLoop),
           options_(validatedOptions(ownerLoop, options)),
-          slots_(options_.maxOperations) {
+          slots_(options_.maxOperations),
+          readyNotices_(options_.maxOperations) {
         // A fixed owner-only chain; terminal notices keep their slots until
         // takeNextNotice(), not merely until the native CQE is decoded.
         for (std::size_t index = 0; index < slots_.size(); ++index) {
@@ -135,6 +167,7 @@ public:
         try {
             setupRing();
             probeRequiredOperations();
+            pendingSubmissions_ = FixedQueue<std::uint64_t>(ringEntries_);
         } catch (...) {
             closeRing();
             throw;
@@ -267,10 +300,6 @@ public:
         sqe->cancel_flags = 0;
         sqe->user_data = encodeIdentity(identity, true);
         publishSqe(sqe);
-        pendingSubmissions_.push_back({
-            .userData = sqe->user_data,
-            .cancel = true,
-        });
         slot->cancelQueued = true;
         ++cancelRequests_;
         return IoUringCancelResult::Accepted;
@@ -311,8 +340,7 @@ public:
     std::optional<IoUringCompletionNotice> takeNextNotice() {
         assertOwnerThread();
         if (readyNotices_.empty()) return std::nullopt;
-        auto notice = std::move(readyNotices_.front());
-        readyNotices_.pop_front();
+        auto notice = readyNotices_.pop();
         const auto identity = notice.identity();
         if (!identity.valid() || identity.slot >= slots_.size() ||
             slots_[identity.slot].generation != identity.generation ||
@@ -403,6 +431,7 @@ private:
         sqTail_ = reinterpret_cast<unsigned*>(sqBase + parameters.sq_off.tail);
         sqMask_ = reinterpret_cast<unsigned*>(sqBase + parameters.sq_off.ring_mask);
         sqEntries_ = reinterpret_cast<unsigned*>(sqBase + parameters.sq_off.ring_entries);
+        sqFlags_ = reinterpret_cast<unsigned*>(sqBase + parameters.sq_off.flags);
         sqArray_ = reinterpret_cast<unsigned*>(sqBase + parameters.sq_off.array);
         sqes_ = static_cast<io_uring_sqe*>(sqesMapping_);
         cachedSqTail_ = std::atomic_ref<unsigned>(*sqTail_).load(std::memory_order_relaxed);
@@ -606,10 +635,6 @@ private:
             break;
         }
         publishSqe(sqe);
-        pendingSubmissions_.push_back({
-            .userData = sqe->user_data,
-            .cancel = false,
-        });
         ownedBytes_ += reservedBytes;
         ++activeOperations_;
         maxActiveOperations_ = (std::max)(
@@ -623,6 +648,7 @@ private:
     }
 
     bool hasSqSpace() const noexcept {
+        if (pendingSubmissions_.full()) return false;
         const auto head = std::atomic_ref<unsigned>(*sqHead_).load(
             std::memory_order_acquire);
         return cachedSqTail_ - head < *sqEntries_;
@@ -637,7 +663,8 @@ private:
         return sqe;
     }
 
-    void publishSqe(io_uring_sqe*) noexcept {
+    void publishSqe(const io_uring_sqe* sqe) noexcept {
+        pendingSubmissions_.push(sqe->user_data);
         ++cachedSqTail_;
         std::atomic_ref<unsigned>(*sqTail_).store(
             cachedSqTail_, std::memory_order_release);
@@ -671,12 +698,10 @@ private:
         }
         const auto submitted = static_cast<std::size_t>(result);
         for (std::size_t index = 0; index < submitted; ++index) {
-            const auto pending = pendingSubmissions_.front();
-            pendingSubmissions_.pop_front();
-            const auto identity = decodeIdentity(pending.userData);
-            if (pending.cancel) {
+            const auto userData = pendingSubmissions_.pop();
+            if (isCancelIdentity(userData)) {
                 ++pendingCancelCompletions_;
-            } else if (auto* slot = currentSlot(identity)) {
+            } else if (auto* slot = currentSlot(decodeIdentity(userData))) {
                 slot->submitted = true;
             }
         }
@@ -707,7 +732,7 @@ private:
         for (std::size_t index = 0; index < count; ++index, ++head) {
             const auto cqe = cqes_[head & *cqMask_];
             ++progress.completionQueueEntries;
-            if (isCancelCqe(cqe.user_data)) {
+            if (isCancelIdentity(cqe.user_data)) {
                 if (pendingCancelCompletions_ != 0) {
                     --pendingCancelCompletions_;
                 } else {
@@ -729,6 +754,18 @@ private:
             ++progress.terminalNotices;
         }
         std::atomic_ref<unsigned>(*cqHead_).store(head, std::memory_order_release);
+        // Target and cancel CQEs can outnumber the mapped CQ. Refill the
+        // newly freed space without submitting work or waiting for new I/O.
+        if ((std::atomic_ref<unsigned>(*sqFlags_).load(std::memory_order_acquire) &
+             IORING_SQ_CQ_OVERFLOW) != 0) {
+            for (unsigned attempt = 0; attempt < kMaxEnterAttempts; ++attempt) {
+                if (::syscall(__NR_io_uring_enter, ringFd_, 0U, 0U,
+                              IORING_ENTER_GETEVENTS, nullptr, 0U) >= 0) break;
+                if (errno != EINTR || attempt + 1 == kMaxEnterAttempts) {
+                    throw systemError("io_uring_enter(CQ overflow)");
+                }
+            }
+        }
         const auto remainingTail = std::atomic_ref<unsigned>(*cqTail_).load(
             std::memory_order_acquire);
         progress.budgetExhausted = remainingTail != head;
@@ -758,7 +795,7 @@ private:
         if (status == IoUringCompletionStatus::Cancelled) {
             ++cancelledOperations_;
         }
-        readyNotices_.push_back(IoUringCompletionNotice(
+        readyNotices_.push(IoUringCompletionNotice(
             identity,
             slot.kind,
             status,
@@ -830,8 +867,8 @@ private:
     IoUringCompletionEngineOptions options_;
     std::vector<OperationSlot> slots_;
     std::uint32_t freeSlotHead_{};
-    std::deque<PendingSubmission> pendingSubmissions_;
-    std::deque<IoUringCompletionNotice> readyNotices_;
+    FixedQueue<std::uint64_t> pendingSubmissions_;
+    FixedQueue<IoUringCompletionNotice> readyNotices_;
     IoUringPhase phase_{IoUringPhase::Running};
 
     int ringFd_{-1};
@@ -847,6 +884,7 @@ private:
     unsigned* sqTail_{};
     unsigned* sqMask_{};
     unsigned* sqEntries_{};
+    unsigned* sqFlags_{};
     unsigned* sqArray_{};
     io_uring_sqe* sqes_{};
     unsigned cachedSqTail_{};
