@@ -202,6 +202,41 @@ void testFiniteSqRejectsWithoutFallback() {
     GAMENET_TEST_ASSERT(engine.shutdown(2s) == uring::IoUringShutdownResult::Drained);
 }
 
+void testSendStorageBudgetAndNoticeOwnership() {
+    using Result = uring::IoUringSubmissionResult;
+    gamenet::net::EventLoop loop;
+    uring::IoUringCompletionEngine engine(&loop, {
+        .entries = 4, .maxOperations = 4, .maxCompletionsPerWait = 4,
+        .maxBytesPerOperation = 64, .maxOwnedBytes = 64,
+    });
+    std::array<int, 2> pair{};
+    GAMENET_TEST_ASSERT(
+        ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair.data()) == 0);
+    OwnedFd reader(pair[0]);
+    OwnedFd writer(pair[1]);
+    std::string source(64, 'a');
+    source[17] = '\0';
+    const auto expected = source;
+    const auto first = engine.enqueueSend(writer.get(), source);
+    GAMENET_TEST_ASSERT(first.result == Result::Accepted);
+    source.assign(64, 'b');
+    GAMENET_TEST_ASSERT(engine.enqueueSend(writer.get(), source).result == Result::ByteLimit);
+    GAMENET_TEST_ASSERT(engine.metrics().byteLimitRejections == 1);
+    GAMENET_TEST_ASSERT(engine.metrics().ownedBytes == 64);
+    GAMENET_TEST_ASSERT(engine.metrics().operationsAccepted == 1);
+    GAMENET_TEST_ASSERT(engine.flush().nativeError == 0);
+    auto notice = waitForNotice(engine, uring::IoUringOperationKind::Send);
+    GAMENET_TEST_ASSERT(notice.identity() == first.identity);
+    GAMENET_TEST_ASSERT(notice.bytesTransferred() == expected.size());
+    GAMENET_TEST_ASSERT(engine.metrics().ownedBytes == 0);
+    GAMENET_TEST_ASSERT(engine.enqueueSend(writer.get(), source).result == Result::Accepted);
+    GAMENET_TEST_ASSERT(engine.flush().nativeError == 0);
+    auto next = waitForNotice(engine, uring::IoUringOperationKind::Send);
+    GAMENET_TEST_ASSERT(next.payload() == source);
+    GAMENET_TEST_ASSERT(notice.payload() == expected);
+    GAMENET_TEST_ASSERT(engine.shutdown(2s) == uring::IoUringShutdownResult::Drained);
+}
+
 void testOneShotAcceptRecvSend() {
     gamenet::net::EventLoop loop;
     uring::IoUringCompletionEngine engine(
@@ -543,6 +578,7 @@ int main() {
     testForeignThreadDestructionFailsFast();
     testForeignThreadMutationRejected();
     testFiniteSqRejectsWithoutFallback();
+    testSendStorageBudgetAndNoticeOwnership();
     testOneShotAcceptRecvSend();
     testOneShotConnectCopiesAddressAndRetainsLease();
     testSlotGenerationRejectsStaleCancel();

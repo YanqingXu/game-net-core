@@ -26,6 +26,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -516,14 +517,22 @@ private:
             return {.result = IoUringSubmissionResult::SubmissionQueueFull};
         }
 
+        // Reject over-budget payloads before allocating or copying. Charge
+        // actual capacity below in case the allocator reserves more.
+        if (ownedBytes_ > options_.maxOwnedBytes ||
+            bytes > options_.maxOwnedBytes - ownedBytes_) {
+            ++byteLimitRejections_;
+            return {.result = IoUringSubmissionResult::ByteLimit};
+        }
         std::vector<std::byte> storage;
-        if (bytes != 0) storage.resize(bytes);
         if (kind == IoUringOperationKind::Send) {
-            std::memcpy(storage.data(), sendPayload.data(), sendPayload.size());
+            const auto data = std::as_bytes(std::span(sendPayload));
+            storage.assign(data.begin(), data.end());
+        } else if (bytes != 0) {
+            storage.resize(bytes);
         }
         const auto reservedBytes = storage.capacity();
-        if (ownedBytes_ > options_.maxOwnedBytes ||
-            reservedBytes > options_.maxOwnedBytes - ownedBytes_) {
+        if (reservedBytes > options_.maxOwnedBytes - ownedBytes_) {
             ++byteLimitRejections_;
             return {.result = IoUringSubmissionResult::ByteLimit};
         }

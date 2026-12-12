@@ -115,6 +115,26 @@ Foreign requests use the Adapter's bounded owner-loop entry.
 capacity, queued-notice retention, repeated generation reuse, stale cancellation
 rejection, lease lifetime, and final drain.
 
+### Hub Send storage and progress
+
+On the EventLoop owner, an idle route may submit a segment that fits one
+operation directly to the Pump. The Engine copies the payload synchronously,
+even when the Pump defers the flush. The Hub charges the full segment and
+bytes through completion. It retains no caller view. The Send notice owns
+the full submitted bytes, including any unsent suffix after a short write.
+The owner resubmits that suffix before returning the notice. Queued and
+multi-operation segments keep their own storage and advance a cursor.
+
+Output progress may re-enter send, graceful shutdown or close. Appends stay
+behind any unsent prefix. Close discards only unsubmitted output and waits
+for a new active Send admitted by the callback. Foreign sends still cross
+the bounded Adapter queue. No socket option or native Send flags change.
+
+`tests/contract/io_engine/test_io_uring_tcp_connection_hub.cpp` covers short
+writes, FIFO, reentrant close and byte accounting. The Engine contract in
+`tests/contract/io_engine/test_io_uring_completion_engine.cpp` checks the
+owned byte limit, notice lifetime and payload preservation.
+
 ### Hub close retirement scan
 
 The EventLoop owner tracks routes in `Closing`. Only the first transition into
