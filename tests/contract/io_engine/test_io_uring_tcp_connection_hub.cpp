@@ -112,7 +112,7 @@ uring::IoUringTcpConnectionHubOptions hubOptions() {
 
 std::string readToEof(int descriptor) {
     std::string result;
-    std::array<char, 32> buffer{};
+    std::array<char, 4096> buffer{};
     while (true) {
         const auto count = ::recv(descriptor, buffer.data(), buffer.size(), 0);
         if (count > 0) {
@@ -325,6 +325,98 @@ void testSharedPumpIsolationGenerationAndReentrantReuse() {
     GAMENET_TEST_ASSERT(summary.pump.engine.activeOperations == 0);
     GAMENET_TEST_ASSERT(summary.pump.engine.readyNotices == 0);
     GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
+}
+
+void testShortSendOwnsPayloadAndPreservesReentrantFifo() {
+    using SendResult = uring::IoUringTcpHubSendResult;
+    gamenet::net::EventLoop loop;
+    auto pair = makeTcpPair();
+    const int sendBuffer = 4096;
+    GAMENET_TEST_ASSERT(::setsockopt(pair.hub.get(), SOL_SOCKET, SO_SNDBUF,
+        &sendBuffer, sizeof(sendBuffer)) == 0);
+
+    constexpr std::size_t bytes = 512U * 1024U;
+    auto options = hubOptions();
+    options.maxSendBytesPerOperation = bytes;
+    options.maxPendingSendBytesPerConnection = bytes;
+    options.maxTotalPendingSendBytes = bytes;
+    options.pump.engine.maxBytesPerOperation = bytes;
+    options.pump.engine.maxOwnedBytes = 2 * (bytes + options.maxReceiveBytes);
+    std::string payload(bytes, '\0');
+    for (std::size_t i = 0; i < bytes; ++i) payload[i] = static_cast<char>(i % 251);
+    std::string tail(64, '!');
+    const auto expected = payload + tail;
+    std::future<std::string> received;
+    uring::IoUringTcpConnectionHub hub(&loop, options, [&](const auto&) { loop.quit(); });
+    const auto added = hub.addConnection(pair.hub.release(), [](auto, auto) {},
+        [&](auto, auto) { GAMENET_TEST_ASSERT(hub.stop()); },
+        [&](auto identity, std::size_t pending) {
+            GAMENET_TEST_ASSERT(hub.metrics().pendingSendBytes == pending);
+            if (!received.valid()) {
+                // The entire payload fit one SQE. Withhold peer reads until
+                // the first CQE proves that the kernel sent only a prefix.
+                GAMENET_TEST_ASSERT(pending > 0 && pending < bytes);
+                GAMENET_TEST_ASSERT(hub.send(identity, tail) == SendResult::Accepted);
+                tail.assign(tail.size(), '?');
+                GAMENET_TEST_ASSERT(hub.send(identity, "?") == SendResult::ConnectionSegmentLimit);
+                received = std::async(std::launch::async, [&] { return readToEof(pair.peer.get()); });
+            } else if (pending == 0) {
+                GAMENET_TEST_ASSERT(hub.closeConnection(identity));
+            }
+        });
+    GAMENET_TEST_ASSERT(added.result == uring::IoUringTcpHubAddResult::Accepted);
+    GAMENET_TEST_ASSERT(hub.send(added.identity, payload) == SendResult::Accepted);
+    for (auto& byte : payload) byte = 'x';
+    GAMENET_TEST_ASSERT(hub.send(added.identity, "?") == SendResult::ConnectionByteLimit);
+    loop.runAfter(5s, [] { GAMENET_TEST_FAIL("short send did not drain"); });
+    loop.loop();
+
+    GAMENET_TEST_ASSERT(received.valid() && received.wait_for(2s) == std::future_status::ready);
+    GAMENET_TEST_ASSERT(received.get() == expected);
+    const auto& route = added.stopFuture.get().connection;
+    GAMENET_TEST_ASSERT(route.sendAdmissions == 2 && route.sendSubmissions > 2);
+    GAMENET_TEST_ASSERT(route.sendTerminals == route.sendSubmissions);
+    GAMENET_TEST_ASSERT(route.maxActiveSends == 1 && route.maxPendingSendSegments == 2);
+    GAMENET_TEST_ASSERT(route.bytesSent == expected.size() && route.bytesDiscarded == 0);
+    GAMENET_TEST_ASSERT(route.pendingSendBytes == 0 && route.pendingSendSegments == 0);
+    const auto summary = hub.stopFuture().get();
+    GAMENET_TEST_ASSERT(summary.hub.invariantFailures == 0 && summary.hub.pendingSendBytes == 0);
+    GAMENET_TEST_ASSERT(summary.pump.engine.ownedBytes == 0);
+}
+
+void testReentrantSendThenCloseRetainsActiveSegment() {
+    using SendResult = uring::IoUringTcpHubSendResult;
+    gamenet::net::EventLoop loop;
+    auto pair = makeTcpPair();
+    bool closing = false;
+    uring::IoUringTcpConnectionHub hub(&loop, hubOptions(), [&](const auto&) { loop.quit(); });
+    const auto added = hub.addConnection(pair.hub.release(), [](auto, auto) {},
+        [&](auto, auto) { GAMENET_TEST_ASSERT(hub.stop()); },
+        [&](auto identity, std::size_t pending) {
+            if (closing) return;
+            closing = true;
+            GAMENET_TEST_ASSERT(pending == 0);
+            GAMENET_TEST_ASSERT(hub.send(identity, "bc") == SendResult::Accepted);
+            GAMENET_TEST_ASSERT(hub.send(identity, "d") == SendResult::Accepted);
+            GAMENET_TEST_ASSERT(hub.closeConnection(identity));
+            // Only the queued "d" can be discarded before the new Send CQE.
+            GAMENET_TEST_ASSERT(hub.metrics().pendingSendBytes == 2);
+        });
+    GAMENET_TEST_ASSERT(added.result == uring::IoUringTcpHubAddResult::Accepted);
+    GAMENET_TEST_ASSERT(hub.send(added.identity, "a") == SendResult::Accepted);
+    loop.runAfter(2s, [] { GAMENET_TEST_FAIL("reentrant send did not retire"); });
+    loop.loop();
+
+    const auto& route = added.stopFuture.get().connection;
+    GAMENET_TEST_ASSERT(closing && route.sendAdmissions == 3);
+    GAMENET_TEST_ASSERT(route.sendSubmissions == 2 && route.sendTerminals == 2);
+    GAMENET_TEST_ASSERT(route.bytesSent + route.bytesDiscarded == 4 && route.bytesDiscarded >= 1);
+    GAMENET_TEST_ASSERT(
+        readToEof(pair.peer.get()) == std::string_view("abc").substr(0, route.bytesSent));
+    GAMENET_TEST_ASSERT(route.pendingSendBytes == 0 && route.pendingSendSegments == 0);
+    const auto summary = hub.stopFuture().get();
+    GAMENET_TEST_ASSERT(summary.hub.invariantFailures == 0 && summary.hub.pendingSendBytes == 0);
+    GAMENET_TEST_ASSERT(summary.hub.activeOperationRoutes == 0 && summary.pump.engine.ownedBytes == 0);
 }
 
 void testReentrantCloseAfterLastClosingRouteRetires() {
@@ -648,6 +740,8 @@ void testCapacityForeignMutationAndAggregateEventLoopQuit() {
 
 int main() {
     testSharedPumpIsolationGenerationAndReentrantReuse();
+    testShortSendOwnsPayloadAndPreservesReentrantFifo();
+    testReentrantSendThenCloseRetainsActiveSegment();
     testReentrantCloseAfterLastClosingRouteRetires();
     testReentrantCloseRetiresAlreadyReadyLowerSlot();
     testReentrantHubStopDefersReadyLowerSlotToPumpStop();

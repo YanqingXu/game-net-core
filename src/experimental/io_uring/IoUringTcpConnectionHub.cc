@@ -517,19 +517,26 @@ public:
             return IoUringTcpHubSendResult::HubByteLimit;
         }
 
-        route->sendSegments.emplace_back(payload);
-        reservePendingBytes(*route, payload.size());
-        ++route->metrics.sendAdmissions;
-        ++metrics_.sendAdmissions;
-        if (!route->sendIdentity.valid()) {
-            const auto result = submitFrontSend(*route);
-            if (result != IoUringSubmissionResult::Accepted) {
-                const auto bytes = route->sendSegments.back().size();
-                releasePendingBytes(*route, bytes, false);
+        // The Pump copies synchronously even if it batches the SQ flush.
+        // Keep only the FIFO charge when this entire segment can go now.
+        const bool direct = route->sendSegments.empty() &&
+            payload.size() <= options_.maxSendBytesPerOperation;
+        route->sendSegments.emplace_back(payload, direct);
+        // During a short Send's progress callback only the outer consumer
+        // has the notice with the suffix. A reentrant append must wait.
+        if (!route->sendIdentity.valid() &&
+            (direct || !route->sendSegments.front().direct())) {
+            IoUringSubmissionResult result;
+            try {
+                result = submitFrontSend(*route, payload);
+            } catch (...) {
+                // An allocation failure must not leave a placeholder without
+                // a matching Engine operation to retire it.
                 route->sendSegments.pop_back();
-                --route->metrics.sendAdmissions;
-                --metrics_.sendAdmissions;
-                updateRouteQueueMetrics(*route);
+                throw;
+            }
+            if (result != IoUringSubmissionResult::Accepted) {
+                route->sendSegments.pop_back();
                 ++metrics_.engineRejections;
                 if (result == IoUringSubmissionResult::RejectedQuiescing ||
                     result == IoUringSubmissionResult::RejectedShutdown) {
@@ -544,6 +551,9 @@ public:
                 return IoUringTcpHubSendResult::EngineRejected;
             }
         }
+        reservePendingBytes(*route, payload.size());
+        ++route->metrics.sendAdmissions;
+        ++metrics_.sendAdmissions;
         updateRouteQueueMetrics(*route);
         return IoUringTcpHubSendResult::Accepted;
     }
@@ -662,6 +672,23 @@ private:
         Closing,
     };
 
+    struct SendSegment {
+        SendSegment(std::string_view payload, bool direct)
+            : storage(direct ? std::string_view{} : payload),
+              remaining(payload.size()) {}
+
+        // Empty only for a nonempty segment owned by the Engine or notice.
+        std::string storage;
+        std::size_t remaining;
+
+        bool direct() const noexcept { return storage.empty(); }
+
+        std::string_view storedPrefix(std::size_t limit) const noexcept {
+            if (direct()) return {};
+            return std::string_view(storage).substr(storage.size() - remaining, limit);
+        }
+    };
+
     struct Route {
         Route(
             Identity value,
@@ -685,7 +712,7 @@ private:
         std::promise<IoUringTcpConnectionHubConnectionStopSummary> stopPromise;
         std::shared_future<IoUringTcpConnectionHubConnectionStopSummary>
             stopFuture;
-        std::deque<std::string> sendSegments;
+        std::deque<SendSegment> sendSegments;
         IoUringOperationIdentity receiveIdentity{};
         IoUringOperationIdentity sendIdentity{};
         ConnectionMetrics metrics{};
@@ -1101,16 +1128,16 @@ private:
         return IoUringSubmissionResult::Accepted;
     }
 
-    IoUringSubmissionResult submitFrontSend(Route& route) {
+    IoUringSubmissionResult submitFrontSend(
+        Route& route, std::string_view directPayload) {
         if (route.sendSegments.empty() || route.sendIdentity.valid()) {
             return IoUringSubmissionResult::Accepted;
         }
         const auto& front = route.sendSegments.front();
-        const auto size =
-            (std::min)(front.size(), options_.maxSendBytesPerOperation);
-        const auto outcome = pump_->enqueueSend(
-            route.socket.fd(),
-            std::string_view(front.data(), size));
+        const auto payload = front.direct()
+            ? directPayload
+            : front.storedPrefix(options_.maxSendBytesPerOperation);
+        const auto outcome = pump_->enqueueSend(route.socket.fd(), payload);
         if (outcome.result != IoUringSubmissionResult::Accepted) {
             return outcome.result;
         }
@@ -1708,13 +1735,14 @@ private:
         }
         auto& front = route.sendSegments.front();
         const auto submittedBytes =
-            (std::min)(front.size(), options_.maxSendBytesPerOperation);
-        const std::string_view expected(front.data(), submittedBytes);
+            (std::min)(front.remaining, options_.maxSendBytesPerOperation);
+        const bool direct = front.direct();
         const bool validSuccess =
             notice.status() == IoUringCompletionStatus::Succeeded &&
             notice.bytesTransferred() != 0 &&
             notice.bytesTransferred() <= submittedBytes &&
-            notice.payload() == expected;
+            notice.payload().size() == submittedBytes &&
+            (direct || notice.payload() == front.storedPrefix(submittedBytes));
         if (!validSuccess) {
             discardFrontSendSegment(route);
             if (route.phase != RoutePhase::Closing) {
@@ -1731,8 +1759,13 @@ private:
         route.metrics.bytesSent += transferred;
         metrics_.bytesSent += transferred;
         releasePendingBytes(route, transferred, false);
-        front.erase(0, transferred);
-        if (front.empty()) route.sendSegments.pop_front();
+        front.remaining -= transferred;
+        // Send notices own the entire submission through consumer return.
+        // Never store this view in the route or defer the copy to flush.
+        const auto retry = direct
+            ? notice.payload().substr(transferred)
+            : std::string_view{};
+        if (front.remaining == 0) route.sendSegments.pop_front();
         updateRouteQueueMetrics(route);
 
         if (route.outputProgressConsumer) {
@@ -1751,11 +1784,13 @@ private:
         }
 
         if (route.phase == RoutePhase::Closing) {
-            discardAllSendSegments(route);
+            // Progress may have submitted a new Send and then closed. Its
+            // charge remains live until that operation's own terminal.
+            discardQueuedSendSegmentsAfterActive(route);
             return;
         }
         if (!route.sendSegments.empty() &&
-            submitFrontSend(route) != IoUringSubmissionResult::Accepted) {
+            submitFrontSend(route, retry) != IoUringSubmissionResult::Accepted) {
             ++metrics_.engineRejections;
             (void)beginRouteClose(
                 route,
@@ -1805,7 +1840,7 @@ private:
 
     void discardFrontSendSegment(Route& route) noexcept {
         if (route.sendSegments.empty()) return;
-        const auto bytes = route.sendSegments.front().size();
+        const auto bytes = route.sendSegments.front().remaining;
         releasePendingBytes(route, bytes, true);
         route.sendSegments.pop_front();
         updateRouteQueueMetrics(route);
@@ -1814,7 +1849,7 @@ private:
     void discardQueuedSendSegmentsAfterActive(Route& route) noexcept {
         const std::size_t retained = route.sendIdentity.valid() ? 1U : 0U;
         while (route.sendSegments.size() > retained) {
-            const auto bytes = route.sendSegments.back().size();
+            const auto bytes = route.sendSegments.back().remaining;
             releasePendingBytes(route, bytes, true);
             route.sendSegments.pop_back();
         }
