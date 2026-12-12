@@ -88,3 +88,9 @@ The [Send storage probe and paired measurements](benchmark_results/2026-12-12-ur
 cover immediate submissions, queued output, segmented sends and byte-budget
 rejection. Build `gamenet_io_uring_send_storage_probe` explicitly for counts.
 Use the uninstrumented shared-Hub benchmark for timing.
+
+## Engine queue storage
+
+The [queue allocation and shutdown report](benchmark_results/2026-12-12-uring-engine-queues/README.md)
+covers construction failure, SQ and CQ saturation, notice retention, and
+paired CPU and latency measurements from two native Linux runners.
