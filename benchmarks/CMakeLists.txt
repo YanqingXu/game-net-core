@@ -222,6 +222,19 @@ if(GAMENET_ENABLE_EXPERIMENTAL)
     add_executable(gamenet_io_uring_shared_tcp_hub_benchmark
         io_uring/shared_tcp_hub.cpp
     )
+    # The probe wraps the LP64 operator new symbol in the static archives.
+    # Opt in separately so timing benchmarks never run with instrumentation.
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(gamenet_io_uring_send_storage_probe EXCLUDE_FROM_ALL
+            io_uring/send_storage_probe.cpp
+        )
+        target_link_libraries(gamenet_io_uring_send_storage_probe PRIVATE
+            GameNet::experimental_io_uring
+        )
+        target_link_options(gamenet_io_uring_send_storage_probe PRIVATE
+            "LINKER:--wrap=_Znwm,--wrap=memcpy,--wrap=memmove,--wrap=memset"
+        )
+    endif()
     add_executable(gamenet_ioe_x10_listener_comparison_benchmark
         io_uring/listener_comparison.cpp
     )

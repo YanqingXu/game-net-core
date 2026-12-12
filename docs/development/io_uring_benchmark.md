@@ -81,3 +81,10 @@ topology. They do not establish backend superiority or a regression threshold.
 source-private production-adapter contract-shaping slice. The public backend
 selector and production `TcpConnection` remain unchanged until equivalent
 cross-backend semantics, failure behavior, and repeatable gates are proven.
+
+## Hub Send storage
+
+The [Send storage probe and paired measurements](benchmark_results/2026-12-12-uring-send-storage/README.md)
+cover immediate submissions, queued output, segmented sends and byte-budget
+rejection. Build `gamenet_io_uring_send_storage_probe` explicitly for counts.
+Use the uninstrumented shared-Hub benchmark for timing.
