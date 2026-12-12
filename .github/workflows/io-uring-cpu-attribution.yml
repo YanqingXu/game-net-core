@@ -8,7 +8,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [variant, profile]
+        options: [variant, profile, send-storage]
         default: variant
         description: Paired Send-flush experiment or perf CPU profiling
       dispatch_budget:
@@ -28,7 +28,56 @@ permissions:
   contents: read
 
 jobs:
+  send-storage:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'send-storage'
+    name: Native Send storage repeat ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 7e6bc57396e3b6a6e09438bb159b8c88e8e38e16
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 3aeb86caa9ea5c90c4245d0085ccea407ae61d4f
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6505e753a135f5141122f3b30851fd6a7e3c8303
+          path: observer
+          persist-credentials: false
+      - name: Compare installed Release packages and replay every trial
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 -B observer/benchmarks/io_uring/installed_acceptance/test_hub_scheduler.py
+          python3 -B driver/benchmarks/io_uring/verify_send_native.py \
+            --driver "$GITHUB_SHA" --observer observer --repeat "$REPEAT" \
+            --work "$RUNNER_TEMP/send-work" --root "$RUNNER_TEMP/send-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: send-storage-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/send-results
+          retention-days: 30
+          if-no-files-found: error
   native-release:
+    if: inputs.mode != 'send-storage'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
