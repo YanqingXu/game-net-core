@@ -8,7 +8,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [variant, profile]
+        options: [variant, profile, first-wave]
         default: variant
         description: Paired Send-flush experiment or perf CPU profiling
       dispatch_budget:
@@ -28,7 +28,63 @@ permissions:
   contents: read
 
 jobs:
+  first-wave:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'first-wave'
+    name: Native first-wave repeat ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 7e6bc57396e3b6a6e09438bb159b8c88e8e38e16
+          path: package
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6505e753a135f5141122f3b30851fd6a7e3c8303
+          path: observer
+          persist-credentials: false
+      - name: Verify observer and provision perf
+        run: |
+          set -euo pipefail
+          python3 -B driver/benchmarks/io_uring/first_wave/test_first_wave.py
+          python3 -B observer/benchmarks/io_uring/installed_acceptance/test_hub_scheduler.py
+          if ! perf version >/dev/null 2>&1 && ! compgen -G '/usr/lib/linux-tools/*/perf' >/dev/null; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -y --no-install-recommends linux-tools-generic
+          fi
+      - name: Measure unchanged scoring, split phases, peer sends and separate process stacks
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 -B driver/benchmarks/io_uring/first_wave/capture.py \
+            --driver "$GITHUB_SHA" --package package --observer observer --repeat "$REPEAT" \
+            --work "$RUNNER_TEMP/wave-work" --output "$RUNNER_TEMP/wave-results"
+      - name: Replay every round and verify physical drain
+        run: |
+          python3 -B driver/benchmarks/io_uring/first_wave/capture.py --verify \
+            --driver "$GITHUB_SHA" --observer observer --repeat "$REPEAT" --output "$RUNNER_TEMP/wave-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-wave-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/wave-results
+          retention-days: 30
+          if-no-files-found: error
   native-release:
+    if: inputs.mode != 'first-wave'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:

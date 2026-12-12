@@ -1,0 +1,42 @@
+--- a/listener_comparison.cpp
++++ b/listener_comparison.cpp
+@@ -117,3 +117,5 @@
+ struct WorkloadResult {
+ #ifdef GAMENET_CHURN_SCHEDULER
+     churn::Trace trace;
++    std::vector<std::array<std::uint64_t, 2>> sends;
++    std::size_t sentRows{};
+@@ -342,4 +344,6 @@
+-void sendExact(int descriptor, std::string_view payload) {
++std::uint64_t sendExact(int descriptor, std::string_view payload) {
+     std::size_t offset = 0;
++    std::uint64_t calls = 0;
+     while (offset < payload.size()) {
++        ++calls;
+         const auto sent = ::send(
+@@ -359,2 +363,3 @@
+     }
++    return calls;
+ }
+@@ -418,3 +423,7 @@
+             started[index] = Clock::now();
+-            sendExact(clients[index].get(), payload);
++            const auto calls = sendExact(clients[index].get(), payload);
++            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                Clock::now() - started[index]).count();
++            result.sends.at(result.sentRows++) = {
++                static_cast<std::uint64_t>(elapsed), calls};
+             descriptors.push_back({
+@@ -491,1 +500,2 @@
+     result.trace.reserve(kExpectedRoundTrips / kActiveRoutes);
++    result.sends.resize(kExpectedRoundTrips);
+@@ -1051,1 +1061,9 @@
+     sample.workload.trace.write();
++    const auto& sends = sample.workload.sends;
++    if (sample.workload.sentRows != kExpectedRoundTrips) {
++        throw std::runtime_error("missing send rows");
++    }
++    static_assert(sizeof(sends[0]) == 16);
++    file.open("sends.bin", std::ios::binary);
++    file.write(reinterpret_cast<const char*>(sends.data()), sends.size() * sizeof(sends[0]));
++    file.close();
