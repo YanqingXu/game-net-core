@@ -8,9 +8,9 @@ on:
     inputs:
       mode:
         type: choice
-        options: [variant, profile]
+        options: [variant, profile, queue-storage]
         default: variant
-        description: Paired Send-flush experiment or perf CPU profiling
+        description: Paired Send-flush, perf CPU profiling or Engine queue comparison
       dispatch_budget:
         type: boolean
         default: false
@@ -28,7 +28,56 @@ permissions:
   contents: read
 
 jobs:
+  queue-storage:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'queue-storage'
+    name: Native Engine queue repeat ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cb6600a251f503b1c8e0dfa94cfc02ef6eaf6af2
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 60cfb51bad4054fc9eec4143dadf9e6bf32c34b6
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6505e753a135f5141122f3b30851fd6a7e3c8303
+          path: observer
+          persist-credentials: false
+      - name: Compare installed Release packages and replay every trial
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 -B observer/benchmarks/io_uring/installed_acceptance/test_hub_scheduler.py
+          python3 -B driver/benchmarks/io_uring/verify_queue_native.py \
+            --driver "$GITHUB_SHA" --observer observer --repeat "$REPEAT" \
+            --work "$RUNNER_TEMP/queue-work" --root "$RUNNER_TEMP/queue-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-storage-${{ github.run_id }}-${{ github.run_attempt }}-repeat-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/queue-results
+          retention-days: 30
+          if-no-files-found: error
   native-release:
+    if: inputs.mode != 'queue-storage'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
