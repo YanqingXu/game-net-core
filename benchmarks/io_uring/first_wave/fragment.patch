@@ -1,0 +1,48 @@
+--- a/listener_comparison.cpp
++++ b/listener_comparison.cpp
+@@ -105,1 +105,3 @@
+-struct SharedObservation {
++struct SharedObservation {
++    std::atomic<bool> gotHalf{false};
++    std::atomic<std::int64_t> completeNs{0};
+@@ -117,1 +119,2 @@
+-struct WorkloadResult {
++struct WorkloadResult {
++    std::int64_t secondHalfNs{};
+@@ -419,1 +422,11 @@
+-            sendExact(clients[index].get(), payload);
++            if (index == 0 && round == 0 && result.roundTripCompletions == 0) {
++                // No other request is in flight. Force a real fragment boundary.
++                sendExact(clients[index].get(), std::string_view(payload).substr(0, 32));
++                waitUntil([&] { return observation.gotHalf.load(); }, "first half");
++                const auto secondAt = steadyNanoseconds();
++                sendExact(clients[index].get(), std::string_view(payload).substr(32));
++                waitUntil([&] { return observation.completeNs.load() != 0; }, "second half");
++                result.secondHalfNs = observation.completeNs.load() - secondAt;
++            } else {
++                sendExact(clients[index].get(), payload);
++            }
+@@ -748,3 +761,14 @@
+-                [&](uring::IoUringTcpConnectionIdentity identity,
+-                    std::string_view payload) {
+-                    if (hubPointer->send(identity, payload) !=
++                [&, frame = std::string{}](uring::IoUringTcpConnectionIdentity identity,
++                    std::string_view payload) mutable {
++                    frame.append(payload);
++                    if (observation.completeNs.load() == 0) {
++                        if (frame.size() == 32) observation.gotHalf.store(true);
++                        if (frame.size() == kPayloadBytes) {
++                            observation.completeNs.store(steadyNanoseconds());
++                        }
++                    }
++                    if (frame.size() < kPayloadBytes) return;
++                    std::string completed;
++                    completed.swap(frame);
++                    if (completed.size() != kPayloadBytes ||
++                        hubPointer->send(identity, completed) !=
+@@ -1047,1 +1071,4 @@
+-    file.open("rtt.bin", std::ios::binary);
++    file.open("fragment-ns.txt");
++    file << sample.workload.secondHalfNs << '\n';
++    file.close();
++    file.open("rtt.bin", std::ios::binary);
