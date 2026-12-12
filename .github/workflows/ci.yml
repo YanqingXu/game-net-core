@@ -184,13 +184,13 @@ jobs:
             -DGAMENET_ENABLE_EXPERIMENTAL=ON
           python3 tools/verify_ctest_inventory.py \
             --test-dir build-io-uring-experimental \
-            --expected-total 143 \
-            --expect-label experimental=11 \
+            --expected-total 144 \
+            --expect-label experimental=12 \
             --output ci-evidence/io-uring-experimental-inventory.json
           python3 tools/run_linux_ci_build.py build build-io-uring-experimental \
             --target gamenet_io_uring_contracts
           ctest --test-dir build-io-uring-experimental \
-          -R '^contract.io_engine.(test_io_uring_(completion_engine|event_loop_pump|tcp_connection_driver|tcp_connection_hub|tcp_connection_hub_capacity|tcp_listener|tcp_connection_adapter|tcp_server|tcp_multi_owner_server|tcp_client)|test_cross_backend_tcp_semantics)$' \
+          -R '^contract.io_engine.(test_io_uring_(completion_engine|event_loop_pump|zero_progress_probe|tcp_connection_driver|tcp_connection_hub|tcp_connection_hub_capacity|tcp_listener|tcp_connection_adapter|tcp_server|tcp_multi_owner_server|tcp_client)|test_cross_backend_tcp_semantics)$' \
             --output-on-failure --timeout 10 \
             --output-junit "$PWD/ci-evidence/io-uring-experimental-junit.xml" \
             --output-log "$PWD/ci-evidence/io-uring-experimental-ctest.log"
@@ -258,7 +258,7 @@ jobs:
             --command 'python3 tools/run_linux_ci_build.py build build' \
             --command 'ctest --test-dir build --output-on-failure --timeout 60 --output-junit $PWD/ci-evidence/ctest-junit.xml --output-log $PWD/ci-evidence/ctest.log' \
             --command 'cmake -S . -B build-io-uring-experimental -DCMAKE_BUILD_TYPE=Debug -DGAMENET_BUILD_TESTING=ON -DGAMENET_BUILD_BENCHMARKS=OFF -DGAMENET_ENABLE_TLS=OFF -DGAMENET_ENABLE_EXPERIMENTAL=ON' \
-            --command 'python3 tools/verify_ctest_inventory.py --test-dir build-io-uring-experimental --expected-total 143 --expect-label experimental=11 --output ci-evidence/io-uring-experimental-inventory.json' \
+            --command 'python3 tools/verify_ctest_inventory.py --test-dir build-io-uring-experimental --expected-total 144 --expect-label experimental=12 --output ci-evidence/io-uring-experimental-inventory.json' \
             --command 'python3 tools/run_linux_ci_build.py build build-io-uring-experimental --target gamenet_io_uring_contracts' \
             --command 'ctest --test-dir build-io-uring-experimental -R ^contract.io_engine.(test_io_uring_|test_cross_backend_tcp_semantics) --output-on-failure --timeout 10 --output-junit $PWD/ci-evidence/io-uring-experimental-junit.xml --output-log $PWD/ci-evidence/io-uring-experimental-ctest.log' \
             --command 'cmake --install build --prefix $PWD/build/_install' \
@@ -477,13 +477,13 @@ jobs:
             -DGAMENET_ENABLE_EXPERIMENTAL=ON
           python3 tools/verify_ctest_inventory.py \
             --test-dir build-io-uring-asan \
-            --expected-total 143 \
-            --expect-label experimental=11 \
+            --expected-total 144 \
+            --expect-label experimental=12 \
             --output ci-evidence/io-uring-asan-inventory.json
           python3 tools/run_linux_ci_build.py build build-io-uring-asan \
             --target gamenet_io_uring_contracts
           ctest --test-dir build-io-uring-asan \
-          -R '^contract.io_engine.(test_io_uring_(completion_engine|event_loop_pump|tcp_connection_driver|tcp_connection_hub|tcp_connection_hub_capacity|tcp_listener|tcp_connection_adapter|tcp_server|tcp_multi_owner_server|tcp_client)|test_cross_backend_tcp_semantics)$' \
+          -R '^contract.io_engine.(test_io_uring_(completion_engine|event_loop_pump|zero_progress_probe|tcp_connection_driver|tcp_connection_hub|tcp_connection_hub_capacity|tcp_listener|tcp_connection_adapter|tcp_server|tcp_multi_owner_server|tcp_client)|test_cross_backend_tcp_semantics)$' \
             --output-on-failure --timeout 10 \
             --output-junit "$PWD/ci-evidence/io-uring-asan-junit.xml" \
             --output-log "$PWD/ci-evidence/io-uring-asan-ctest.log"
@@ -540,7 +540,7 @@ jobs:
             --command 'python3 tools/run_linux_ci_build.py build build-asan' \
             --command 'ctest --test-dir build-asan --output-on-failure --timeout 60 --output-junit $PWD/ci-evidence/ctest-junit.xml --output-log $PWD/ci-evidence/ctest.log' \
             --command 'cmake -S . -B build-io-uring-asan -DCMAKE_BUILD_TYPE=Debug -DGAMENET_BUILD_TESTING=ON -DGAMENET_BUILD_BENCHMARKS=OFF -DGAMENET_ENABLE_ASAN_UBSAN=ON -DGAMENET_ENABLE_TLS=OFF -DGAMENET_ENABLE_EXPERIMENTAL=ON' \
-            --command 'python3 tools/verify_ctest_inventory.py --test-dir build-io-uring-asan --expected-total 143 --expect-label experimental=11 --output ci-evidence/io-uring-asan-inventory.json' \
+            --command 'python3 tools/verify_ctest_inventory.py --test-dir build-io-uring-asan --expected-total 144 --expect-label experimental=12 --output ci-evidence/io-uring-asan-inventory.json' \
             --command 'python3 tools/run_linux_ci_build.py build build-io-uring-asan --target gamenet_io_uring_contracts' \
             --command 'ctest --test-dir build-io-uring-asan -R ^contract.io_engine.(test_io_uring_|test_cross_backend_tcp_semantics) --output-on-failure --timeout 10 --output-junit $PWD/ci-evidence/io-uring-asan-junit.xml --output-log $PWD/ci-evidence/io-uring-asan-ctest.log' \
             --command 'cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DGAMENET_BUILD_TESTING=OFF -DGAMENET_BUILD_FUZZING=ON -DGAMENET_ENABLE_ASAN_UBSAN=ON -DGAMENET_ENABLE_TLS=OFF -DGAMENET_ENABLE_EXPERIMENTAL=OFF' \

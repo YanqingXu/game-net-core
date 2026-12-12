@@ -1058,8 +1058,8 @@ def main() -> None:
         "Build and test experimental IOE-X1–X15 io_uring",
     )
     require(linux_io_uring, "-DGAMENET_ENABLE_EXPERIMENTAL=ON")
-    require(linux_io_uring, "--expected-total 143")
-    require(linux_io_uring, "--expect-label experimental=11")
+    require(linux_io_uring, "--expected-total 144")
+    require(linux_io_uring, "--expect-label experimental=12")
     require(linux_io_uring, "--target gamenet_io_uring_contracts")
     require(
         linux_io_uring,
@@ -1067,6 +1067,7 @@ def main() -> None:
     )
     require(linux_io_uring, "event_loop_pump")
     require(linux_io_uring, "tcp_connection_driver")
+    require(linux_io_uring, "zero_progress_probe")
     require(linux_io_uring, "tcp_connection_hub")
     require(linux_io_uring, "tcp_connection_hub_capacity")
     require(linux_io_uring, "tcp_connection_adapter")
@@ -1114,8 +1115,9 @@ def main() -> None:
     require(linux_io_uring_asan, "-DGAMENET_ENABLE_ASAN_UBSAN=ON")
     require(linux_io_uring_asan, "-DGAMENET_ENABLE_EXPERIMENTAL=ON")
     require(linux_io_uring_asan, "detect_leaks=1:halt_on_error=1")
-    require(linux_io_uring_asan, "--expected-total 143")
-    require(linux_io_uring_asan, "--expect-label experimental=11")
+    require(linux_io_uring_asan, "--expected-total 144")
+    require(linux_io_uring_asan, "--expect-label experimental=12")
+    require(linux_io_uring_asan, "zero_progress_probe")
     require(linux_io_uring_asan, "tcp_connection_hub")
     require(linux_io_uring_asan, "tcp_connection_hub_capacity")
     require(linux_io_uring_asan, "tcp_connection_adapter")
