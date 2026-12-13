@@ -1,11 +1,12 @@
 // Copyright 2026 Yanqing Xu
 // SPDX-License-Identifier: Apache-2.0
 
+#include "support/TestAssert.h"
+
 #include <pthread.h>
 
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -24,17 +25,15 @@ void exercise(std::string_view mode) {
         auto* volatile copy = &std::memcpy;
         auto* volatile move = &std::memmove;
         char data[13];
-        if (copy(data, "abcdefghijklm", 13) != data ||
-            move(data + 4, data, 9) != data + 4 ||
-            std::string_view(data, sizeof(data)) != "abcdabcdefghi") {
-            std::abort();
-        }
+        GAMENET_TEST_ASSERT(copy(data, "abcdefghijklm", 13) == data);
+        GAMENET_TEST_ASSERT(move(data + 4, data, 9) == data + 4);
+        GAMENET_TEST_ASSERT(std::string_view(data, sizeof(data)) == "abcdabcdefghi");
         return;
     }
     if (mode == "failure") {
         volatile std::size_t impossible = std::numeric_limits<std::size_t>::max();
         pointer = ::operator new(impossible, std::nothrow);
-        if (pointer) std::abort();
+        GAMENET_TEST_ASSERT(pointer == nullptr);
         return;
     }
 

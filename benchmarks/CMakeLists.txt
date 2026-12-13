@@ -242,9 +242,11 @@ if(GAMENET_ENABLE_HP0_LINUX_OBSERVER)
     # participates in the benchmark suite or writes into an evidence ledger.
     add_executable(gamenet_hp0_allocation_child EXCLUDE_FROM_ALL
         ../tests/cmake/hp0_allocation_child.cpp)
+    target_include_directories(gamenet_hp0_allocation_child PRIVATE ${PROJECT_SOURCE_DIR}/tests)
     target_link_libraries(gamenet_hp0_allocation_child PRIVATE gamenet_hp0_probe Threads::Threads)
     add_executable(gamenet_hp0_observer_test_double EXCLUDE_FROM_ALL
         hot_path/linux_observer.cpp ../tests/cmake/hp0_perf_fixture.cpp)
+    target_include_directories(gamenet_hp0_observer_test_double PRIVATE ${PROJECT_SOURCE_DIR}/tests)
     target_compile_definitions(gamenet_hp0_observer_test_double PRIVATE GAMENET_HP0_TEST_DOUBLE=1)
     target_link_options(gamenet_hp0_observer_test_double PRIVATE "LINKER:--wrap=syscall,--wrap=fopen")
     add_custom_target(gamenet_hp0_observer_fixtures
