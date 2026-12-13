@@ -157,9 +157,15 @@ bool publish(const char* path, const std::array<Cost, 7>& costs) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 5 || std::string_view(argv[1]) != "--cost-output" ||
+    // Keep synthetic perf readings out of the HP0 runner and its preflight.
+#ifdef GAMENET_HP0_TEST_DOUBLE
+    constexpr auto outputOption = "--fixture-cost-output";
+#else
+    constexpr auto outputOption = "--cost-output";
+#endif
+    if (argc < 5 || std::string_view(argv[1]) != outputOption ||
         std::string_view(argv[3]) != "--") {
-        std::fputs("usage: observer --cost-output FILE -- CHILD [ARGS...]\n", stderr);
+        std::fprintf(stderr, "usage: observer %s FILE -- CHILD [ARGS...]\n", outputOption);
         return 2;
     }
     if (::access(argv[2], F_OK) == 0) {

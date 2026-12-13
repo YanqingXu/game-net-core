@@ -797,9 +797,10 @@ For lifecycle-sensitive modules, tests should include:
 - HP0 Linux observer tests distinguish actual zero from unavailable, failed
   and multiplexed events. Verify allocation deltas on main and worker
   threads and preserve exact child stdout and exit failure. Test doubles
-  must remain isolated from evidence collection. Check exact byte deltas
-  for external copies and overlapping moves, reject invalid child reports
-  and exercise per-event tracepoint discovery and permission failures.
+  must reject the runner interface before launching a child or producing
+  evidence. Check exact byte deltas for external copies and overlapping
+  moves, reject invalid child reports and exercise per-event tracepoint
+  discovery and permission failures.
 - fixed-lab hot-path evidence is native Linux/epoll or native Windows/IOCP,
   uses a named self-hosted runner, fixed CPU affinity/frequency policy,
   Release build and compiler identity, and rejects WSL, dirty worktrees,

@@ -159,7 +159,9 @@ python3 -B tools/validate_hot_path_cost.py --input out/hp0-observed/hot-path-cos
 - Shared atomic increments and the reporting code have a measurement cost.
   Compare like-for-like instrumented builds only. Use a separate build with
   the observer disabled for uninstrumented timings. The synthetic perf reader
-  is linked only into a contract fixture. Never pass that fixture to the runner.
+  is linked only into a contract fixture. Its private `--fixture-cost-output`
+  option is incompatible with the runner. Supplying that fixture as
+  `--observer-command` fails before the benchmark starts.
 
 A development ledger can validate with unavailable counters. Hardware support
 and permissions must be verified on the intended native runner. Even with all

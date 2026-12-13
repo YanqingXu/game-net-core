@@ -93,6 +93,10 @@ costs and the validator checks it against the original observation. Forward
 child output unchanged and propagate failure. Instrumentation is absent from
 ordinary builds, installed components and runtime APIs.
 
+The separately linked synthetic perf reader is for contracts only. It must
+reject the runner's `--cost-output` invocation before executing a child or
+creating an observation. Only the real observer accepts that interface.
+
 ## Threading And Ownership
 
 - The Python suite process owns configuration, child processes, raw files, and
@@ -120,7 +124,7 @@ ordinary builds, installed components and runtime APIs.
 - Linux evidence runs natively on the epoll runner; Windows evidence runs
   natively on the IOCP runner. WSL is development-only.
 - The manual workflow targets named self-hosted performance runners. Hosted CI
-  executes static guards only and cannot mint promotion evidence.
+  runs guards and isolated contract fixtures and cannot mint promotion evidence.
 - CPU affinity and frequency policy are explicit non-empty reviewed strings;
   the runner configuration is an evidence input, not an inferred default.
 - Recorded baselines use Release binaries from the same exact clean commit.
@@ -165,7 +169,8 @@ ordinary builds, installed components and runtime APIs.
   stability, cost availability, and child semantic invariants.
 
 - `tests/cmake/test_linux_hot_path_observer.py` checks the Linux observer
-  contract, including unsuccessful children and unavailable counters.
+  contract, including unsuccessful children, unavailable counters and rejection
+  of synthetic observations on the runner interface.
 
 ## Non-Goals
 

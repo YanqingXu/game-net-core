@@ -245,6 +245,7 @@ if(GAMENET_ENABLE_HP0_LINUX_OBSERVER)
     target_link_libraries(gamenet_hp0_allocation_child PRIVATE gamenet_hp0_probe Threads::Threads)
     add_executable(gamenet_hp0_observer_test_double EXCLUDE_FROM_ALL
         hot_path/linux_observer.cpp ../tests/cmake/hp0_perf_fixture.cpp)
+    target_compile_definitions(gamenet_hp0_observer_test_double PRIVATE GAMENET_HP0_TEST_DOUBLE=1)
     target_link_options(gamenet_hp0_observer_test_double PRIVATE "LINKER:--wrap=syscall,--wrap=fopen")
     add_custom_target(gamenet_hp0_observer_fixtures
         DEPENDS gamenet_linux_hot_path_observer gamenet_hp0_allocation_child

@@ -71,6 +71,11 @@ def main() -> None:
     require(top_text, 'option(GAMENET_BUILD_BENCHMARKS "Build opt-in performance benchmarks" OFF)', top_cmake)
     require(top_text, "if(GAMENET_BUILD_BENCHMARKS)", top_cmake)
     require(cmake_text, "add_custom_target(gamenet_hot_path_benchmark", benchmark_cmake)
+    require(cmake_text, 'option(GAMENET_ENABLE_HP0_LINUX_OBSERVER '
+            '"Instrument the four HP0 benchmark executables on Linux" OFF)', benchmark_cmake)
+    require(cmake_text, "if(GAMENET_ENABLE_HP0_LINUX_OBSERVER)", benchmark_cmake)
+    for fixture in ("gamenet_hp0_observer_test_double", "gamenet_hp0_allocation_child"):
+        require(cmake_text, f"add_executable({fixture} EXCLUDE_FROM_ALL", benchmark_cmake)
     for dependency in (
         "gamenet_core_benchmark",
         "gamenet_phase4_benchmark",

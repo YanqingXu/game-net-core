@@ -45,6 +45,16 @@ def check_lifetime(root: Path, observer: str) -> None:
 def main(observer: str, child: str, test_observer: str) -> None:
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
+        # A fixture supplied as --observer-command must not start a benchmark
+        # or pass the standard handshake with fabricated hardware counts.
+        for command, option in ((test_observer, "--cost-output"),
+                                (observer, "--fixture-cost-output")):
+            path = root / "wrong-interface.json"
+            wrong = subprocess.run([command, option, str(path), "--", child, "control"],
+                                   capture_output=True, timeout=10)
+            require(wrong.returncode == 2 and not wrong.stdout and not path.exists(),
+                    "test fixture and real observer interfaces must be isolated")
+
         records = observer_handshake([observer], root, 10)
         require(records[1]["observer_exit"] == 37, "lost failure status")
         uninstrumented = load_observation(root / "handshake-success.observation.json")
@@ -55,7 +65,8 @@ def main(observer: str, child: str, test_observer: str) -> None:
 
         def measure(mode: str, command: str = observer):
             path = root / f"{mode}-{Path(command).name}.json"
-            call = [command, "--cost-output", str(path), "--", child, mode]
+            option = "--fixture-cost-output" if command == test_observer else "--cost-output"
+            call = [command, option, str(path), "--", child, mode]
             run = subprocess.run(call, check=True, capture_output=True, timeout=10)
             require(run.stdout == b"ok\n", "child stdout changed")
             result = load_observation(path)
@@ -86,7 +97,7 @@ def main(observer: str, child: str, test_observer: str) -> None:
                 "kernel event selection or tracepoint flags incorrect")
         require(fixture["allocations"] == control + 16, "probe and perf collection interfered")
         path = root / "failed-events.json"
-        subprocess.run([test_observer, "--cost-output", str(path), "--", child, "control"],
+        subprocess.run([test_observer, "--fixture-cost-output", str(path), "--", child, "control"],
                        env={**os.environ, "HP0_TEST_PERF_FAILURES": "1"},
                        capture_output=True, check=True, timeout=10)
         failure = load_observation(path)
@@ -95,7 +106,7 @@ def main(observer: str, child: str, test_observer: str) -> None:
         require("perf_event_open" in failure.unavailable["syscalls"], "tracepoint denial hidden")
         require("tracefs" in failure.unavailable["wakeups"], "invalid tracepoint ID accepted")
         path = root / "no-access.json"
-        subprocess.run([test_observer, "--cost-output", str(path), "--", child, "control"],
+        subprocess.run([test_observer, "--fixture-cost-output", str(path), "--", child, "control"],
                        env={**os.environ, "HP0_TEST_TRACE_DENIED": "1"},
                        capture_output=True, check=True, timeout=10)
         limited = load_observation(path)
