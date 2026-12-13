@@ -215,6 +215,46 @@ add_custom_target(gamenet_hot_path_benchmark
         gamenet_multi_io_queued_benchmark
 )
 
+option(GAMENET_ENABLE_HP0_LINUX_OBSERVER "Instrument the four HP0 benchmark executables on Linux" OFF)
+if(GAMENET_ENABLE_HP0_LINUX_OBSERVER)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
+       OR NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" OR BUILD_SHARED_LIBS)
+        message(FATAL_ERROR "HP0 observer requires Linux LP64 and static libraries with GNU or Clang")
+    endif()
+    find_package(Threads REQUIRED)
+    add_executable(gamenet_linux_hot_path_observer hot_path/linux_observer.cpp)
+    add_dependencies(gamenet_hot_path_benchmark gamenet_linux_hot_path_observer)
+
+    add_library(gamenet_hp0_probe OBJECT hot_path/allocation_probe.cpp)
+    foreach(symbol IN ITEMS
+            memcpy memmove
+            _Znwm _Znam _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t
+            _ZnwmSt11align_val_t _ZnamSt11align_val_t
+            _ZnwmSt11align_val_tRKSt9nothrow_t _ZnamSt11align_val_tRKSt9nothrow_t)
+        target_link_options(gamenet_hp0_probe INTERFACE "LINKER:--wrap=${symbol}")
+    endforeach()
+    foreach(child IN ITEMS gamenet_core_benchmark gamenet_phase4_benchmark
+            gamenet_capacity_profile gamenet_multi_io_queued_benchmark)
+        target_link_libraries(${child} PRIVATE gamenet_hp0_probe)
+    endforeach()
+
+    # Only the contract target links synthetic perf reads. Neither fixture
+    # participates in the benchmark suite or writes into an evidence ledger.
+    add_executable(gamenet_hp0_allocation_child EXCLUDE_FROM_ALL
+        ../tests/cmake/hp0_allocation_child.cpp)
+    target_include_directories(gamenet_hp0_allocation_child PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+    target_link_libraries(gamenet_hp0_allocation_child PRIVATE gamenet_hp0_probe Threads::Threads)
+    add_executable(gamenet_hp0_observer_test_double EXCLUDE_FROM_ALL
+        hot_path/linux_observer.cpp ../tests/cmake/hp0_perf_fixture.cpp)
+    target_include_directories(gamenet_hp0_observer_test_double PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+    target_compile_definitions(gamenet_hp0_observer_test_double PRIVATE GAMENET_HP0_TEST_DOUBLE=1)
+    target_link_options(gamenet_hp0_observer_test_double PRIVATE "LINKER:--wrap=syscall,--wrap=fopen")
+    add_custom_target(gamenet_hp0_observer_fixtures
+        DEPENDS gamenet_linux_hot_path_observer gamenet_hp0_allocation_child
+                gamenet_hp0_observer_test_double
+    )
+endif()
+
 if(GAMENET_ENABLE_EXPERIMENTAL)
     add_executable(gamenet_io_uring_one_shot_benchmark
         io_uring/one_shot.cpp

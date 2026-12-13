@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import hot_path_cost_common as common  # noqa: E402
 import preflight_hot_path_cost as preflight  # noqa: E402
 import run_hot_path_cost as runner  # noqa: E402
+import validate_hot_path_cost as validator  # noqa: E402
 
 
 class ChildArtifactTests(unittest.TestCase):
@@ -149,6 +150,44 @@ class ObserverHandshakeTests(unittest.TestCase):
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_partial_observer_reasons_survive_merge_and_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "observation.json"
+            raw = dict.fromkeys(common.COST_KEYS)
+            raw["allocations"] = 0
+            reasons = {"cycles": "perf_event_open denied", "wakeups": "unobserved"}
+            path.write_text(json.dumps({
+                "schema": common.OBSERVATION_SCHEMA, "costs": raw, "unavailable": reasons,
+            }), encoding="utf-8")
+            observed = common.load_observation(path)
+            self.assertEqual(observed, raw)
+            costs, unavailable = runner.merge_costs(
+                {"wakes": 4}, {"cost_sources": {"wakeups": "wakes"}}, observed, "probe",
+            )
+            self.assertEqual(costs["allocations"], 0)
+            self.assertEqual(costs["wakeups"], 4)
+            self.assertNotIn("wakeups", unavailable)
+            self.assertEqual(unavailable["cycles"], reasons["cycles"])
+            self.assertTrue(unavailable["instructions"])
+            validator.validate_unavailable(costs, unavailable, observed, "probe")
+            unavailable["cycles"] = "substituted"
+            with self.assertRaisesRegex(common.HotPathCostError, "cycles"):
+                validator.validate_unavailable(costs, unavailable, observed, "probe")
+
+    def test_observer_reasons_only_describe_unmeasured_costs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "observation.json"
+            costs = dict.fromkeys(common.COST_KEYS)
+            costs["cycles"] = 0
+            for reasons in (None, [], {"typo": "missing"}, {"cycles": "missing"},
+                            {"instructions": " "}, {"instructions": 1}):
+                with self.subTest(reasons=reasons):
+                    path.write_text(json.dumps({
+                        "schema": common.OBSERVATION_SCHEMA, "costs": costs, "unavailable": reasons,
+                    }), encoding="utf-8")
+                    with self.assertRaises(common.HotPathCostError):
+                        common.load_observation(path)
+
     def test_malformed_observations_use_typed_rejection(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gamenet-hp0-malformed-") as temporary:
             path = Path(temporary) / "observation.json"

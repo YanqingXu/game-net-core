@@ -17,6 +17,7 @@ from hot_path_cost_common import (  # noqa: E402
     COST_KEYS,
     LEDGER_SCHEMA,
     HotPathCostError,
+    Observation,
     child_parameters,
     extract_scaled,
     load_inventory,
@@ -71,7 +72,7 @@ def run_child(
     observation_path: Path,
     timeout_seconds: int,
     label: str,
-) -> tuple[dict[str, Any], bytes, dict[str, int | float | None] | None]:
+) -> tuple[dict[str, Any], bytes, Observation | None]:
     actual = command
     if observer is not None:
         actual = [str(observer), "--cost-output", str(observation_path), "--", *command]
@@ -126,8 +127,9 @@ def merge_costs(
             if values[key] is not None:
                 require(values[key] == observed_value, f"{label}: observer/raw cost conflict for {key}")
             values[key] = observed_value
+    reasons = observed.unavailable if isinstance(observed, Observation) else {}
     unavailable = {
-        key: "not exposed by the child benchmark or configured observer"
+        key: reasons.get(key, "not exposed by the child benchmark or configured observer")
         for key, value in values.items()
         if value is None
     }

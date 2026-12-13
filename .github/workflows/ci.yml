@@ -147,6 +147,14 @@ jobs:
           python3 tests/ci/test_phase4_benchmark_workflow.py
           python3 tests/ci/test_hot_path_benchmark_workflow.py
 
+      - name: Check Linux HP0 observer with contract fixtures
+        run: |
+          cmake -S . -B build-hp0-contract -DCMAKE_BUILD_TYPE=Release \
+            -DGAMENET_BUILD_TESTING=OFF -DGAMENET_BUILD_BENCHMARKS=ON \
+            -DGAMENET_ENABLE_HP0_LINUX_OBSERVER=ON
+          python3 tools/run_linux_ci_build.py build build-hp0-contract --target gamenet_hp0_observer_fixtures
+          python3 tests/cmake/test_linux_hot_path_observer.py build-hp0-contract/benchmarks
+
       - name: Configure
         run: >
           cmake -S . -B build

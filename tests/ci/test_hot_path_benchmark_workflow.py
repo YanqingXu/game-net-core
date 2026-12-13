@@ -63,6 +63,13 @@ def main() -> None:
     require(windows, "ProcessorAffinity", workflow)
     require(windows, "Get-CimInstance Win32_Processor", workflow)
 
+    # Hosted builds exercise fixtures separately from fixed-lab collection.
+    linux_ci = job_block(ci.read_text(encoding="utf-8"), "linux-cmake")
+    require(linux_ci, "-DGAMENET_ENABLE_HP0_LINUX_OBSERVER=ON", ci)
+    require(linux_ci, "--target gamenet_hp0_observer_fixtures", ci)
+    require(linux_ci, "tests/cmake/test_linux_hot_path_observer.py", ci)
+    assert "gamenet_hp0_observer_test_double" not in text, "fixture in fixed-lab workflow"
+
     guard = "tests/cmake/test_hot_path_benchmark_contract.py"
     workflow_guard = "tests/ci/test_hot_path_benchmark_workflow.py"
     for source in (ci, long_soak):

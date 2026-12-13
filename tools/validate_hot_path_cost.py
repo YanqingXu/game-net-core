@@ -17,6 +17,7 @@ from hot_path_cost_common import (  # noqa: E402
     COST_KEYS,
     LEDGER_SCHEMA,
     HotPathCostError,
+    Observation,
     child_parameters,
     extract_scaled,
     load_inventory,
@@ -59,6 +60,18 @@ def validate_metric(actual: Any, expected: dict[str, Any], document: dict[str, A
     require(isinstance(actual, dict), f"{label} must be an object")
     rebuilt = metric_record(document, expected, label)
     require(actual == rebuilt, f"{label} does not match raw child evidence")
+
+
+def validate_unavailable(
+    costs: dict[str, int | float | None], unavailable: Any, observed: Observation | None, label: str,
+) -> None:
+    require(isinstance(unavailable, dict), f"{label}: unavailable reasons missing")
+    null_costs = {name for name, value in costs.items() if value is None}
+    require(set(unavailable) == null_costs, f"{label}: unavailable reason set mismatch")
+    for name, reason in unavailable.items():
+        nonempty_string(reason, f"{label}: unavailable reason {name}")
+        if observed is not None and name in observed.unavailable:
+            require(reason == observed.unavailable[name], f"{label}: observer reason mismatch for {name}")
 
 
 def validate_manifest(
@@ -192,13 +205,9 @@ def validate_manifest(
             unavailable = sample.get("unavailable")
             require(isinstance(costs, dict) and tuple(costs) == COST_KEYS, f"{label}: cost-key order drifted")
             require(costs == rebuilt_costs, f"{label}: costs do not match raw/observer evidence")
-            require(isinstance(unavailable, dict), f"{label}: unavailable reasons missing")
-            null_costs = {name for name, value in costs.items() if value is None}
-            require(set(unavailable) == null_costs, f"{label}: unavailable reason set mismatch")
+            validate_unavailable(costs, unavailable, observed_costs, label)
             for name, value in costs.items():
-                if value is None:
-                    nonempty_string(unavailable[name], f"{label}: unavailable reason {name}")
-                else:
+                if value is not None:
                     require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)) and value >= 0, f"{label}: invalid cost {name}")
             for name in expected["required_costs"]:
                 if costs[name] is None:
