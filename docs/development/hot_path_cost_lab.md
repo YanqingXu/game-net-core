@@ -275,6 +275,34 @@ ledger with `python tools/summarize_hot_path_development.py --input PATH
 required cost has an observed sample count and missing counts by reason.
 The report includes measured zeros. A hosted run cannot satisfy the fixed lab.
 
+### Provisioning results from December 2026
+
+The [ordinary Ubuntu run](https://github.com/YanqingXu/game-net-core/actions/runs/49995244931)
+and native Windows development ledger used clean checkout `e7ac999`. Each
+completed all 60 recorded samples. On Windows the original dynamic range
+55536–65535 included 500 excluded ports. A temporary active range of
+49152–65535 allowed all 10,000 clients in the warmup and every recorded
+iteration. All stops drained with zero forced connections. Both active and
+persistent settings were verified at their original values afterward. Check
+the actual free capacity on each lab host before scheduling the run.
+
+Ubuntu observed 320 of 570 required costs as an ordinary user. A separate
+[one-time diagnostic](https://github.com/YanqingXu/game-net-core/actions/runs/49996312984)
+at `9297f42` used two event IDs read from that runner's tracefs and a temporary
+PERFMON capability on the observer. The child had no effective, permitted or
+ambient capabilities. The job recorded removal of the observer capability.
+It observed all 50 required syscall and 20 wakeup values, reaching 390/570.
+The three hardware events each failed in all 60 samples with
+`perf_event_open` errno 2. The guest listed no CPU PMU event source.
+
+For the fixed lab, verify real user-mode cycles, instructions and LLC read
+misses on the intended CPU set. Check the two tracefs ID files and inherited
+perf events as the actual runner service user. The standard observer reads
+the local kernel IDs directly. The one-time job's IDs and temporary access
+are specific to that run. Never reuse IDs on another host or combine its
+partial counters with another revision's ledger. The retained manual
+development workflow does not elevate privileges.
+
 Development evidence is useful for checking commands and schema but cannot
 promote a fast path. On Windows with a multi-config generator:
 

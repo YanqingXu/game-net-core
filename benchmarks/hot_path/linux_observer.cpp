@@ -86,13 +86,7 @@ struct Counter {
 Counter tracepoint(const char* key, const char* event) {
     // IDs are kernel-specific. Only fall back for a missing mount or event.
     Counter counter{{key}, PERF_TYPE_TRACEPOINT, 0};
-#ifdef GAMENET_HP0_HOSTED_TRACE_SNAPSHOT
-    // One hosted diagnostic only. The workflow copies these two ID files
-    // from this kernel before granting PERFMON to the observer alone.
-    for (const char* mount : {"out/hp0/trace-ids/"}) {
-#else
     for (const char* mount : {"/sys/kernel/tracing/events/", "/sys/kernel/debug/tracing/events/"}) {
-#endif
         const auto path = std::string(mount) + event + "/id";
         auto* file = std::fopen(path.c_str(), "r");
         if (!file) {

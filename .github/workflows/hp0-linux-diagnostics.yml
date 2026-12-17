@@ -5,19 +5,12 @@ name: HP0 Linux development diagnostics
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/hp0-native-observation]
-    paths:
-      - .github/workflows/hp0-linux-diagnostics.yml
-      - benchmarks/hot_path/**
-      - tools/*hot_path*.py
 
 permissions:
   contents: read
 
 jobs:
   linux-development:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/hp0-native-observation' && github.run_number == 2 && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -64,31 +57,6 @@ jobs:
           if (( $(ulimit -Sn) < 32768 )); then ulimit -Sn 32768; fi
           ulimit -Sn >> out/hp0/host.txt
           bin="$PWD/out/build/benchmarks"
-          observer="$bin/gamenet_linux_hot_path_observer"
-          "$observer" --cost-output out/hp0/ordinary-access.json -- "$bin/gamenet_hp0_allocation_child" allocate
-          for event in raw_syscalls/sys_enter sched/sched_waking; do
-            mkdir -p "out/hp0/trace-ids/$event"
-            id=$(sudo -n cat "/sys/kernel/tracing/events/$event/id" || sudo -n cat "/sys/kernel/debug/tracing/events/$event/id")
-            [[ "$id" =~ ^[1-9][0-9]*$ ]]
-            echo "$id" > "out/hp0/trace-ids/$event/id"
-          done
-          c++ -std=c++23 -O3 -DNDEBUG -DGAMENET_HP0_HOSTED_TRACE_SNAPSHOT=1 benchmarks/hot_path/linux_observer.cpp -o "$observer"
-          revoke_perfmon() {
-            sudo -n setcap -r "$observer"
-            test -z "$(getcap "$observer")"
-            echo "Observer file capability removed" >> out/hp0/host.txt
-          }
-          trap revoke_perfmon EXIT
-          sudo -n setcap cap_perfmon=ep "$observer"
-          getcap "$observer" | tee -a out/hp0/host.txt
-          "$observer" --cost-output out/hp0/child-access.json -- python3 -c '
-          import os, pathlib
-          caps = dict(line.split(":", 1) for line in pathlib.Path("/proc/self/status").read_text().splitlines() if ":" in line)
-          if not os.getuid() or any(int(caps[name], 16) for name in ("CapEff", "CapPrm", "CapAmb")):
-              raise RuntimeError("unexpected child credentials")
-          print("Unprivileged child verified")
-          ' | tee -a out/hp0/host.txt
-          cat out/hp0/ordinary-access.json out/hp0/child-access.json
           python3 tools/run_hot_path_cost.py \
             --core-executable "$bin/gamenet_core_benchmark" \
             --phase4-executable "$bin/gamenet_phase4_benchmark" \

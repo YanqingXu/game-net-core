@@ -84,13 +84,13 @@ def main() -> None:
 
     diagnostic = workflow.with_name("hp0-linux-diagnostics.yml")
     hosted = diagnostic.read_text(encoding="utf-8")
-    for marker in ("ubuntu-24.04", "GAMENET_ENABLE_HP0_LINUX_OBSERVER=ON",
+    for marker in ("workflow_dispatch:", "ubuntu-24.04", "GAMENET_ENABLE_HP0_LINUX_OBSERVER=ON",
                    "gamenet_linux_hot_path_observer", "--evidence-class development",
                    "--warmups 1 --samples 10", "tools/summarize_hot_path_development.py",
                    "actions/upload-artifact@v4"):
         require(hosted, marker, diagnostic)
     for forbidden in ("--evidence-class fixed-lab", "gamenet_hp0_observer_test_double",
-                      "index_hot_path_pair.py", "self-hosted"):
+                      "index_hot_path_pair.py", "self-hosted", "  push:", "sudo ", "setcap "):
         assert forbidden not in hosted, forbidden
 
     guard = "tests/cmake/test_hot_path_benchmark_contract.py"
