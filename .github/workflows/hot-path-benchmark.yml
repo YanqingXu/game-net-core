@@ -10,6 +10,10 @@ on:
         description: Absolute path to the reviewed Linux cost observer
         required: true
         type: string
+      linux_child_probes:
+        description: Link allocation and copy probes for a reviewed compatible Linux observer
+        type: boolean
+        default: false
       windows_observer:
         description: Absolute path to the reviewed Windows cost observer
         required: true
@@ -61,6 +65,7 @@ jobs:
         run: >
           cmake -S . -B build-hot-path
           -DCMAKE_BUILD_TYPE=Release
+          -DGAMENET_ENABLE_HP0_LINUX_OBSERVER=${{ inputs.linux_child_probes && 'ON' || 'OFF' }}
           -DGAMENET_BUILD_TESTING=OFF
           -DGAMENET_BUILD_BENCHMARKS=ON
           -DGAMENET_ENABLE_TLS=OFF
@@ -106,7 +111,7 @@ jobs:
             --runner-id "${RUNNER_NAME}" --cpu-model "$cpu_model" \
             --cpu-affinity "$affinity" \
             --frequency-policy "$HP0_FREQUENCY_POLICY" \
-            --compiler "$compiler" --command-context github-actions-fixed-lab \
+            --compiler "$compiler" --command-context "github-actions-fixed-lab/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
             --warmups 1 --samples 10 --process-timeout-seconds 180
 
       - name: Validate fixed Linux ledger
@@ -154,6 +159,8 @@ jobs:
             Set-Content hot-path-results/machine.txt
           (Get-Process -Id $PID).ProcessorAffinity |
             Add-Content hot-path-results/machine.txt
+          netsh int ipv4 show dynamicport tcp | Add-Content hot-path-results/machine.txt
+          netsh int ipv4 show excludedportrange protocol=tcp | Add-Content hot-path-results/machine.txt
           $env:HP0_FREQUENCY_POLICY |
             Set-Content hot-path-results/frequency-policy.txt
 
@@ -217,7 +224,7 @@ jobs:
             --runner-id "$env:RUNNER_NAME" --cpu-model "$cpuModel" `
             --cpu-affinity "$affinity" `
             --frequency-policy "$env:HP0_FREQUENCY_POLICY" `
-            --compiler msvc --command-context github-actions-fixed-lab `
+            --compiler msvc --command-context "github-actions-fixed-lab/$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT" `
             --warmups 1 --samples 10 --process-timeout-seconds 180
           if ($LASTEXITCODE -ne 0) { throw "fixed hot-path ledger failed" }
 
@@ -235,5 +242,32 @@ jobs:
         with:
           name: hot-path-windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: hot-path-results/
+          if-no-files-found: error
+          retention-days: 90
+
+  index-fixed-hot-path:
+    needs: [linux-fixed-hot-path, windows-fixed-hot-path]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hot-path-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: pair/linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: hot-path-windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: pair/windows
+      - name: Revalidate both native ledgers and index the exact checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B tools/index_hot_path_pair.py --root pair --commit-sha "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output hot-path-pair.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hot-path-pair-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: hot-path-pair.json
           if-no-files-found: error
           retention-days: 90

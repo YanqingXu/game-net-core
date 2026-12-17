@@ -18,6 +18,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 import hot_path_cost_common as common  # noqa: E402
+import index_hot_path_pair as pair  # noqa: E402
+import summarize_hot_path_development as development  # noqa: E402
 import preflight_hot_path_cost as preflight  # noqa: E402
 import run_hot_path_cost as runner  # noqa: E402
 import validate_hot_path_cost as validator  # noqa: E402
@@ -149,7 +151,108 @@ class ObserverHandshakeTests(unittest.TestCase):
             self.handshake("pass")
 
 
+class DevelopmentTests(unittest.TestCase):
+    def test_partial_coverage_preserves_zero_and_missing_reasons(self) -> None:
+        samples = [
+            {"costs": {"cycles": 0, "wakeups": None}, "unavailable": {"wakeups": "denied"}},
+            {"costs": {"cycles": 5, "wakeups": 0}, "unavailable": {}},
+        ]
+        result = development.coverage(["cycles", "wakeups"], samples)
+        self.assertEqual(result["cycles"], {"observed": 2, "missing": {}})
+        self.assertEqual(result["wakeups"], {"observed": 1, "missing": {"denied": 1}})
+
+    def test_summary_rejects_promotion_or_unrelated_commit(self) -> None:
+        for category, eligible, sha in (("fixed-lab", True, "a"), ("development", True, "a"),
+                                        ("development", False, "b")):
+            manifest = {"evidence_class": category, "promotion_eligible": eligible,
+                        "identity": {"commit_sha": sha * 40}}
+            with self.assertRaises(common.HotPathCostError):
+                development.check_identity(manifest, "a" * 40)
+
+
+class PairTests(unittest.TestCase):
+    def test_pair_revalidates_fixed_ledgers_and_binds_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inventory = REPO / "benchmarks/hot_path_cost_inventory.json"
+            commit = "a" * 40
+            ledgers = []
+            for platform, backend in (("linux", "epoll"), ("windows", "iocp")):
+                path = root / platform / "ledger/hot-path-cost.json"
+                path.parent.mkdir(parents=True)
+                path.write_text("{}", encoding="utf-8")
+                ledgers.append({
+                    "identity": {"platform": platform, "backend": backend, "runner_id": platform,
+                                 "commit_sha": commit},
+                    "environment": {"command_context": "github-actions-fixed-lab/42/2", "frequency_policy": "lab"},
+                    "executables": {"core": {"sha256": "1" * 64}},
+                    "observer": {"sha256": "2" * 64},
+                    "sampling": {"recorded_samples_per_scenario": 10},
+                })
+                report = root / platform / "preflight/preflight.json"
+                report.parent.mkdir()
+                report.write_text(json.dumps({
+                    "schema": "gamenet.hot_path_preflight.v1", "status": "ready", "blockers": [],
+                    "commit_sha": commit, "working_tree": "clean", "runner_id": platform,
+                    "inventory_sha256": common.sha256_file(inventory), "frequency_policy": "lab",
+                    "observed_host": {"platform": platform, "wsl": False},
+                    "executables": ledgers[-1]["executables"], "observer": ledgers[-1]["observer"],
+                }), encoding="utf-8")
+            with patch.object(pair, "validate_manifest", side_effect=ledgers) as validate:
+                index = pair.build_index(root, inventory, commit, 42, 2)
+                self.assertEqual(set(index["ledgers"]), {"linux", "windows"})
+                self.assertEqual(validate.call_count, 2)
+                for call in validate.call_args_list:
+                    self.assertTrue(call.kwargs["require_fixed_lab"])
+            for sha, attempt, inputs in (("b" * 40, 2, ledgers), (commit, 3, ledgers),
+                                         (commit, 2, [ledgers[0], ledgers[0]])):
+                with patch.object(pair, "validate_manifest", side_effect=inputs), self.assertRaises(common.HotPathCostError):
+                    pair.build_index(root, inventory, sha, 42, attempt)
+            for key in ("observer", "executables"):
+                changed = [ledgers[0], dict(ledgers[1], **{key: {}})]
+                with patch.object(pair, "validate_manifest", side_effect=changed), self.assertRaisesRegex(
+                    common.HotPathCostError, "preflight"
+                ):
+                    pair.build_index(root, inventory, commit, 42, 2)
+            # The real validator rejects an empty manifest before any index can be built.
+            with self.assertRaisesRegex(common.HotPathCostError, "schema mismatch"):
+                pair.build_index(root, inventory, commit, 42, 2)
+
+
 class ReadinessTests(unittest.TestCase):
+    def test_child_cost_coverage(self) -> None:
+        scenarios = common.load_inventory(REPO / "benchmarks/hot_path_cost_inventory.json")["scenarios"]
+        external = {"cycles", "instructions", "llc_load_misses", "allocations", "copied_bytes", "syscalls", "wakeups"}
+        for scenario in scenarios:
+            self.assertEqual(set(scenario["required_costs"]) - set(scenario["cost_sources"]),
+                             set(scenario["required_costs"]) & external)
+        broadcast = scenarios[3]
+        raw = {"measurements": {"broadcast_scheduled_tasks": 2048, "broadcast_accepted": 131072,
+                                "broadcast_task_high_watermark": 64, "broadcast_fanout_completion_p50_us": 5,
+                                "broadcast_fanout_completion_p99_us": 9, "working_set_peak_bytes": 100}}
+        costs, _ = runner.merge_costs(raw, broadcast, None, "broadcast")
+        self.assertEqual(costs["generic_posts"], 2048)
+        with self.assertRaisesRegex(common.HotPathCostError, "conflict"):
+            runner.merge_costs(raw, broadcast, {"generic_posts": 64}, "broadcast")
+
+    def test_shutdown_requires_drained_child(self) -> None:
+        scenario = common.load_inventory(REPO / "benchmarks/hot_path_cost_inventory.json")["scenarios"][5]
+        shutdown = {"convergence_us": 123.5, "drained": True, "forced_connections": 0}
+        raw = {"shutdown": shutdown, "process": {"working_set_peak_bytes": 100},
+               "recovery": {"elapsed_ms": 250}}
+        common.validate_shutdown(raw, "capacity")
+        costs, _ = runner.merge_costs(raw, scenario, None, "capacity")
+        self.assertEqual(costs["shutdown_convergence_us"], 123.5)
+        with self.assertRaisesRegex(common.HotPathCostError, "conflict"):
+            runner.merge_costs(raw, scenario, {"shutdown_convergence_us": 250}, "capacity")
+        for bad in (None, {}, dict(shutdown, drained=False), dict(shutdown, drained=1),
+                    dict(shutdown, forced_connections=1), dict(shutdown, forced_connections=False),
+                    *(dict(shutdown, convergence_us=x) for x in (None, True, -1, float("inf"), float("nan")))):
+            with self.subTest(bad=bad), self.assertRaises(common.HotPathCostError):
+                common.validate_shutdown({"shutdown": bad}, "capacity")
+        with self.assertRaises(common.HotPathCostError):
+            common.validate_shutdown({}, "capacity")
+
     def test_partial_observer_reasons_survive_merge_and_replay(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "observation.json"

@@ -63,6 +63,25 @@ intent change and cannot occur inside a performance comparison.
   never promotion eligible. `fixed-lab` evidence fails closed on any such
   limitation or on a missing required cost.
 
+## Child observations and evidence pairing
+
+The next baseline inventory adds two child sources without changing workload,
+primary metrics, guardrails or required costs. Its hash starts a fresh baseline.
+Do not compare across the inventory change.
+
+- Broadcast generic posts are the measured Phase 4 scheduled task total.
+  Each such task is one accepted owner executor post in this implementation.
+  Endpoint count, task high water and OS wakeups cannot supply this value.
+- For slow broadcast recovery the driver times shutdown on its steady clock,
+  starting immediately before stopGracefully and ending after joining readers,
+  releasing client sockets and observing the ready server future. Only a
+  Drained result with no forced connections qualifies. Exclude the subsequent
+  owner-loop quit delay. A missing or invalid child value cannot be filled
+  by an observer. Existing teardown and recovery checks remain mandatory.
+- Pair only independently revalidated fixed-lab ledgers from the same workflow
+  attempt, exact checkout and inventory. Index the two manifest hashes without
+  comparing scores across platforms. An index is input to promotion review.
+
 ## Linux development observer
 
 Only an explicitly instrumented benchmark build may count successful C++
@@ -119,6 +138,15 @@ creating an observation. Only the real observer accepts that interface.
   accepted-work accounting, overload recovery, close convergence, graceful
   stop, and zero retained fixed storage where the child schema exposes it.
 
+## Development host diagnostics
+
+The separate hosted Ubuntu diagnostic runs the original six workloads with
+the real observer, records kernel counter availability and revalidates the
+ledger. It cannot request fixed-lab status. Summaries count required values
+per scenario and preserve missing reasons, including partial coverage.
+Windows validation must keep all 10,000 simultaneous clients. Any temporary
+host provisioning stays outside the benchmark and its child processes.
+
 ## Fixed Laboratory Boundary
 
 - Linux evidence runs natively on the epoll runner; Windows evidence runs
@@ -163,7 +191,10 @@ creating an observation. Only the real observer accepts that interface.
   runner and validator fail-closed rules, and documentation.
 - `tests/ci/test_hot_path_benchmark_workflow.py` verifies the manual-only named
   self-hosted Linux/Windows jobs, Release commands, ten samples, validation,
-  and immutable artifact retention.
+  immutable artifact retention and the downstream index job.
+- `tests/cmake/test_hot_path_preflight.py` covers child source mappings,
+  shutdown evidence and rejection of mismatched pairs by
+  `tools/index_hot_path_pair.py`.
 - `tools/validate_hot_path_cost.py` independently validates the manifest,
   inventory, raw files, hashes, platform identity, sample counts, parameter
   stability, cost availability, and child semantic invariants.

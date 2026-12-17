@@ -163,12 +163,29 @@ python3 -B tools/validate_hot_path_cost.py --input out/hp0-observed/hot-path-cos
   option is incompatible with the runner. Supplying that fixture as
   `--observer-command` fails before the benchmark starts.
 
-A development ledger can validate with unavailable counters. Hardware support
-and permissions must be verified on the intended native runner. Even with all
-seven counters available, two required values per round still need separate
-evidence. They are broadcast `generic_posts` and overload recovery
-`shutdown_convergence_us`. The registered inventory, fixed-lab preflight
-and promotion requirements below are unchanged.
+A development ledger can validate with unavailable counters. Verify hardware
+support and permissions on the intended native runner. The current inventory
+requires 57 observations per round. The children supply 21 and the observer
+must supply the other 36 across seven counter types.
+
+### Child costs added to the baseline
+
+- For broadcast, `measurements.broadcast_scheduled_tasks` counts one accepted
+  owner executor post per task in the current dispatcher. Phase 4 checks this
+  total against grouping and batch size. The registered workload has 2,048
+  posts over 32 iterations and 131,072 endpoint deliveries. Revisit this
+  mapping if the dispatcher starts coalescing tasks.
+- For overload recovery, `shutdown.convergence_us` is steady-clock time from
+  the driver's graceful-stop request through reader joins, client socket
+  release and observation of server completion. It excludes the later loop
+  quit timer. HP0 requires `shutdown.drained=true`, zero forced connections,
+  finite nonnegative time and the existing teardown checks. The recovery
+  window is timed separately.
+
+These two source mappings change the inventory hash. Start a new baseline
+with both platforms. Historical ledgers need their original inventory and
+cannot be compared across the change. Workload arguments, required costs,
+primary metrics and guardrails are unchanged.
 
 ## Laboratory preflight
 
@@ -218,6 +235,12 @@ values are rejected with a structured failure rather than accepted as costs.
 The 10k connection scenario remains 10k during this check; no shortened load can
 pass it. No probe starts while basic prerequisites are missing.
 
+Provision enough loopback client ports for 10,000 simultaneous connections
+plus listener, other applications and connection turnover. On Windows inspect
+`netsh int ipv4 show dynamicport tcp` and
+`netsh int ipv4 show excludedportrange protocol=tcp`. The workflow records
+both in `machine.txt`. A failed warmup leaves diagnostic sidecars only.
+
 The manual workflow runs this gate before collecting the ledger. The ledger's
 own first warmup also rejects missing required costs immediately, so invoking
 the runner directly cannot postpone that failure until all ten rounds finish.
@@ -242,6 +265,15 @@ is never performance or fixed-lab evidence. The existing HP0 repository contract
 runs these tests on its normal CI path.
 
 ## Development run
+
+The separate `hp0-linux-diagnostics.yml` workflow checks the actual hosted
+Ubuntu runner's available PMUs and tracepoint access. It uses the real
+observer and saves `host.txt`, the development ledger, and `coverage.json`.
+It makes no system policy changes. Replay either platform's development
+ledger with `python tools/summarize_hot_path_development.py --input PATH
+--commit-sha SHA --output coverage.json` from the matching checkout. Each
+required cost has an observed sample count and missing counts by reason.
+The report includes measured zeros. A hosted run cannot satisfy the fixed lab.
 
 Development evidence is useful for checking commands and schema but cannot
 promote a fast path. On Windows with a multi-config generator:
@@ -288,6 +320,12 @@ authority for validation and promotion. Retained warmups do not count as samples
 
 ## Fixed laboratory gate
 
+The optional manual input `linux_child_probes` defaults to false. Enable it
+only with a reviewed observer that reads the matching allocation/copy pipe
+report. This instruments the four child binaries. The external observer path
+and the real preflight are still required. Use identical settings for paired
+measurements on the same runner.
+
 `.github/workflows/hot-path-benchmark.yml` is manual-only and targets named
 self-hosted Linux and Windows performance runners. The runner service is pinned
 to the reviewed CPU set, so every child inherits the recorded affinity. The
@@ -301,6 +339,17 @@ not stable enough to mint performance promotion evidence. A complete Linux
 ledger and complete Windows ledger must be indexed against the same exact
 commit before HP0 closes. Until that happens, HP1-HP8 promotion, integration,
 default-path changes, and installed API additions remain blocked by evidence.
+
+After both jobs succeed, the hosted index job downloads their exact artifacts.
+It runs `tools/index_hot_path_pair.py` against the checkout inventory and
+revalidates all samples with the fixed-lab validator. It checks the commit,
+platform, workflow run and attempt, then matches each ready preflight to the
+runner, frequency policy, observer and executable hashes in its ledger.
+Rerun both jobs together. A single-job retry cannot reuse a previous attempt.
+The `hot-path-pair.json` artifact records the inventory, preflight and manifest
+hashes. Archive it with both full artifacts and enter the reviewed pair in the
+[commit-bound evidence ledger](commit_bound_evidence_ledger.md) before closing
+HP0. The hosted job never runs a benchmark or grants promotion.
 
 ## Experimental prestudy while HP0 is open
 

@@ -794,6 +794,13 @@ For lifecycle-sensitive modules, tests should include:
   cross-domain handoffs, P50/P99/P999, maximum queue age, RSS, overload
   recovery, and shutdown convergence; an unavailable counter is `null` with a
   non-empty reason and must never be represented by a synthetic zero
+- HP0 verifies accepted broadcast task posts and measured overload shutdown
+  against child evidence. Reject incomplete or forced stops, invalid timing
+  and contradictory observations. Verify both native ledgers against the
+  checkout and inventory before indexing the pair.
+- HP0 development diagnostics must revalidate the ledger before summarizing
+  observed and missing counts. Keep partial counters visible and reject
+  promotion of hosted evidence even if every counter was observed.
 - HP0 Linux observer tests distinguish actual zero from unavailable, failed
   and multiplexed events. Verify allocation deltas on main and worker
   threads and preserve exact child stdout and exit failure. Test doubles

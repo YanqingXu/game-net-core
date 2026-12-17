@@ -237,6 +237,16 @@ def _validate_queued(document: Any, build_type: str, label: str) -> dict[str, An
     return document
 
 
+def validate_shutdown(document: dict[str, Any], label: str) -> None:
+    shutdown = document.get("shutdown")
+    require(isinstance(shutdown, dict), f"{label}: missing shutdown evidence")
+    require(shutdown.get("drained") is True, f"{label}: shutdown did not drain")
+    forced = shutdown.get("forced_connections")
+    require(type(forced) is int and forced == 0, f"{label}: expected zero forced connections")
+    elapsed = finite_number(shutdown.get("convergence_us"), f"{label}: shutdown.convergence_us")
+    require(elapsed >= 0, f"{label}: negative shutdown duration")
+
+
 def validate_child(
     document: Any,
     scenario: dict[str, Any],
@@ -269,6 +279,8 @@ def validate_child(
                 Path(label),
             )
         if group == "capacity":
+            if "shutdown_convergence_us" in scenario["cost_sources"]:
+                validate_shutdown(document, label)
             return validate_capacity_profile.validate_document(
                 document,
                 expected_platform=platform,

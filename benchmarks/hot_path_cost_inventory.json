@@ -103,6 +103,7 @@
       ],
       "required_costs": ["cycles", "instructions", "llc_load_misses", "allocations", "copied_bytes", "syscalls", "wakeups", "generic_posts", "latency_p50_us", "latency_p99_us", "rss_bytes"],
       "cost_sources": {
+        "generic_posts": "measurements.broadcast_scheduled_tasks",
         "latency_p50_us": "measurements.broadcast_fanout_completion_p50_us",
         "latency_p99_us": "measurements.broadcast_fanout_completion_p99_us",
         "rss_bytes": "measurements.working_set_peak_bytes"
@@ -145,7 +146,8 @@
       "required_costs": ["cycles", "instructions", "llc_load_misses", "allocations", "copied_bytes", "syscalls", "rss_bytes", "overload_recovery_ms", "shutdown_convergence_us"],
       "cost_sources": {
         "rss_bytes": "process.working_set_peak_bytes",
-        "overload_recovery_ms": "recovery.elapsed_ms"
+        "overload_recovery_ms": "recovery.elapsed_ms",
+        "shutdown_convergence_us": "shutdown.convergence_us"
       }
     }
   ]

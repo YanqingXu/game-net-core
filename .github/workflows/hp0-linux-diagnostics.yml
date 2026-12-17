@@ -1,0 +1,87 @@
+# Copyright 2026 Yanqing Xu
+# SPDX-License-Identifier: Apache-2.0
+
+name: HP0 Linux development diagnostics
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/hp0-native-observation]
+    paths:
+      - .github/workflows/hp0-linux-diagnostics.yml
+      - benchmarks/hot_path/**
+      - tools/*hot_path*.py
+
+permissions:
+  contents: read
+
+jobs:
+  linux-development:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the kernel and access available to the benchmark user
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/hp0
+          {
+            uname -srmo
+            lscpu
+            taskset -pc $$
+            ulimit -Sn
+            ulimit -Hn
+            c++ --version
+            ls /sys/bus/event_source/devices || true
+            for path in /proc/sys/kernel/perf_event_paranoid /proc/sys/net/ipv4/ip_local_port_range \
+              /sys/kernel/{tracing,debug/tracing}/events/{raw_syscalls/sys_enter,sched/sched_waking}/id; do
+              echo "$path"
+              cat "$path" || true
+            done
+          } > out/hp0/host.txt 2>&1
+          cat out/hp0/host.txt
+      - name: Build the instrumented Release suite and check contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/cmake/test_hot_path_benchmark_contract.py
+          python3 tests/ci/test_hot_path_benchmark_workflow.py
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGAMENET_BUILD_TESTING=OFF -DGAMENET_BUILD_BENCHMARKS=ON \
+            -DGAMENET_ENABLE_EXPERIMENTAL=OFF -DGAMENET_ENABLE_HP0_LINUX_OBSERVER=ON
+          cmake --build out/build --target gamenet_hot_path_benchmark gamenet_hp0_observer_fixtures --parallel 3
+          python3 tests/cmake/test_linux_hot_path_observer.py out/build/benchmarks
+      - name: Collect and replay development samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          if (( $(ulimit -Sn) < 32768 )); then ulimit -Sn 32768; fi
+          ulimit -Sn >> out/hp0/host.txt
+          bin="$PWD/out/build/benchmarks"
+          python3 tools/run_hot_path_cost.py \
+            --core-executable "$bin/gamenet_core_benchmark" \
+            --phase4-executable "$bin/gamenet_phase4_benchmark" \
+            --capacity-executable "$bin/gamenet_capacity_profile" \
+            --queued-executable "$bin/gamenet_multi_io_queued_benchmark" \
+            --observer-command "$bin/gamenet_linux_hot_path_observer" \
+            --output-root out/hp0/ledger --platform linux --backend epoll --build-type Release \
+            --commit-sha "$GITHUB_SHA" --working-tree clean --evidence-class development --native-runner \
+            --runner-id "$RUNNER_NAME" --cpu-model "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)" \
+            --cpu-affinity "$(taskset -pc $$ | cut -d: -f2)" --frequency-policy hosted-unmanaged \
+            --compiler "$(c++ -dumpfullversion -dumpversion)" --command-context "hosted/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --warmups 1 --samples 10
+          python3 tools/summarize_hot_path_development.py --input out/hp0/ledger/hot-path-cost.json \
+            --commit-sha "$GITHUB_SHA" --output out/hp0/coverage.json
+          cat out/hp0/coverage.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hp0-development-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/hp0/
+          if-no-files-found: error
+          retention-days: 30

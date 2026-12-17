@@ -173,6 +173,8 @@ struct Result {
     std::int64_t workingSetRecoveryDeltaBytes{};
     double pressureElapsedMs{};
     double recoveryElapsedMs{};
+    std::optional<double> shutdownConvergenceUs;
+    gamenet::net::TcpServerStopResult stopResult;
     std::uint64_t clientReceivedBytes{};
 
     AggregateOutputSnapshot pressureOutput;
@@ -2126,6 +2128,16 @@ void printDocument(
     std::cout
         << "    }\n"
         << "  }";
+    if (!isMixedProfile(config) && result.shutdownConvergenceUs) {
+        const bool drained = result.stopResult.outcome ==
+            gamenet::net::TcpServerStopOutcome::Drained;
+        std::cout
+            << ",\n  \"shutdown\": {\n"
+            << "    \"convergence_us\": " << *result.shutdownConvergenceUs << ",\n"
+            << "    \"drained\": " << (drained ? "true" : "false") << ",\n"
+            << "    \"forced_connections\": "
+            << result.stopResult.forcedConnectionCount << "\n  }";
+    }
     if (isMixedProfile(config)) {
         std::cout
             << ",\n"
@@ -2483,6 +2495,7 @@ int run(const Config& config) {
             std::mutex readerFailureMutex;
             std::exception_ptr readerFailure;
             gamenet::net::TcpServerStopFuture gracefulStop;
+            Clock::time_point shutdownStarted;
             const auto joinProbe = [&] {
                 if (probeThread.joinable()) {
                     probeThread.join();
@@ -2749,6 +2762,7 @@ int run(const Config& config) {
                     throw std::runtime_error(probeFailure);
                 }
                 stopIssued.store(true, std::memory_order_release);
+                shutdownStarted = Clock::now();
                 gracefulStop = server.stopGracefully({
                     .drainTimeout = config.timeout,
                 });
@@ -2778,12 +2792,29 @@ int run(const Config& config) {
             result.clientReceivedBytes =
                 receivedBytes.load(std::memory_order_relaxed);
             clients.clear();
-            if (gracefulStop.valid() &&
-                gracefulStop.wait_for(config.timeout) !=
-                    std::future_status::ready) {
+            if (!gracefulStop.valid()) {
+                state.fail("missing graceful capacity-profile stop future");
+            } else if (gracefulStop.wait_for(config.timeout) !=
+                       std::future_status::ready) {
                 state.fail(
                     "graceful capacity-profile teardown timed out");
                 server.stop();
+            } else if (!isMixedProfile(config)) {
+                // Include client release and server drain, before the loop quit timer.
+                const auto finished = Clock::now();
+                try {
+                    result.stopResult = gracefulStop.get();
+                    result.shutdownConvergenceUs =
+                        std::chrono::duration<double, std::micro>(
+                            finished - shutdownStarted).count();
+                    if (result.stopResult.outcome !=
+                            gamenet::net::TcpServerStopOutcome::Drained ||
+                        result.stopResult.forcedConnectionCount != 0) {
+                        state.fail("capacity-profile shutdown did not drain");
+                    }
+                } catch (const std::exception& error) {
+                    state.fail(error.what());
+                }
             }
             state.markDriverDone();
         });

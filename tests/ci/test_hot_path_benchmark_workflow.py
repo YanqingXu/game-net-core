@@ -60,8 +60,20 @@ def main() -> None:
         require(job, "retention-days: 90", workflow)
     require(linux, "taskset -pc $$", workflow)
     require(linux, "lscpu", workflow)
+    require(linux, "-DGAMENET_ENABLE_HP0_LINUX_OBSERVER=${{ inputs.linux_child_probes", workflow)
+    require(windows, "netsh int ipv4 show dynamicport tcp", workflow)
+    require(windows, "netsh int ipv4 show excludedportrange protocol=tcp", workflow)
     require(windows, "ProcessorAffinity", workflow)
     require(windows, "Get-CimInstance Win32_Processor", workflow)
+    pair = job_block(text, "index-fixed-hot-path")
+    require(pair, "needs: [linux-fixed-hot-path, windows-fixed-hot-path]", workflow)
+    require(pair, "tools/index_hot_path_pair.py", workflow)
+    require(pair, "actions/upload-artifact@v4", workflow)
+    for platform in ("linux", "windows"):
+        artifact = "hot-path-" + platform + "-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
+        require(pair, artifact, workflow)
+    require(linux, "github-actions-fixed-lab/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT", workflow)
+    require(windows, "github-actions-fixed-lab/$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT", workflow)
 
     # Hosted builds exercise fixtures separately from fixed-lab collection.
     linux_ci = job_block(ci.read_text(encoding="utf-8"), "linux-cmake")
@@ -69,6 +81,17 @@ def main() -> None:
     require(linux_ci, "--target gamenet_hp0_observer_fixtures", ci)
     require(linux_ci, "tests/cmake/test_linux_hot_path_observer.py", ci)
     assert "gamenet_hp0_observer_test_double" not in text, "fixture in fixed-lab workflow"
+
+    diagnostic = workflow.with_name("hp0-linux-diagnostics.yml")
+    hosted = diagnostic.read_text(encoding="utf-8")
+    for marker in ("ubuntu-24.04", "GAMENET_ENABLE_HP0_LINUX_OBSERVER=ON",
+                   "gamenet_linux_hot_path_observer", "--evidence-class development",
+                   "--warmups 1 --samples 10", "tools/summarize_hot_path_development.py",
+                   "actions/upload-artifact@v4"):
+        require(hosted, marker, diagnostic)
+    for forbidden in ("--evidence-class fixed-lab", "gamenet_hp0_observer_test_double",
+                      "index_hot_path_pair.py", "self-hosted"):
+        assert forbidden not in hosted, forbidden
 
     guard = "tests/cmake/test_hot_path_benchmark_contract.py"
     workflow_guard = "tests/ci/test_hot_path_benchmark_workflow.py"
