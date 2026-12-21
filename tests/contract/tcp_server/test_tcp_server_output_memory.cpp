@@ -14,8 +14,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -77,6 +79,8 @@ int main() {
     }
     std::atomic<int> connectedCallbacks{0};
     std::atomic<int> disconnectedCallbacks{0};
+    std::promise<void> established;
+    auto published = established.get_future();
 
     server.setConnectionCallback(
         [&](const gamenet::net::TcpConnectionPtr& connection) {
@@ -88,6 +92,7 @@ int main() {
 
             connectedCallbacks.fetch_add(
                 1, std::memory_order_relaxed);
+            established.set_value();
             results[0].store(
                 connection->trySend(std::string(750, 'g')),
                 std::memory_order_relaxed);
@@ -120,6 +125,10 @@ int main() {
                 server.listenAddress());
         const auto deadline =
             std::chrono::steady_clock::now() + 3s;
+        // The client socket is nonblocking. A read before the handshake
+        // completes can report "not connected" instead of a peer close.
+        GAMENET_TEST_ASSERT(
+            published.wait_until(deadline) == std::future_status::ready);
         char byte{};
         bool closed = false;
         while (std::chrono::steady_clock::now() < deadline) {
@@ -130,20 +139,32 @@ int main() {
                 closed = true;
                 break;
             }
-            if (received < 0) {
-                const int error =
-                    gamenet::net::sockets::lastError();
-                if (!gamenet::net::sockets::isWouldBlock(error) &&
-                    !gamenet::net::sockets::isInterrupted(error)) {
-                    closed = true;
-                    break;
-                }
+            // Every send was rejected. Receiving even one byte is a failure.
+            GAMENET_TEST_ASSERT(received < 0);
+            const int error = gamenet::net::sockets::lastError();
+#ifdef _WIN32
+            if (error == WSAECONNRESET) {
+#else
+            if (error == ECONNRESET) {
+#endif
+                closed = true;
+                break;
             }
+            GAMENET_TEST_ASSERT(
+                gamenet::net::sockets::isWouldBlock(error) ||
+                gamenet::net::sockets::isInterrupted(error));
             std::this_thread::sleep_for(2ms);
         }
         gamenet::test::closeTestSocket(socket);
         clientSucceeded.store(closed, std::memory_order_release);
         server.stop();
+        const auto stopped = server.stopGracefully();
+        GAMENET_TEST_ASSERT(
+            stopped.wait_until(deadline) == std::future_status::ready);
+        const auto outcome = stopped.get().outcome;
+        GAMENET_TEST_ASSERT(
+            outcome == gamenet::net::TcpServerStopOutcome::ForcedByImmediateStop ||
+            outcome == gamenet::net::TcpServerStopOutcome::AlreadyStopped);
         loop.quit();
     });
 
