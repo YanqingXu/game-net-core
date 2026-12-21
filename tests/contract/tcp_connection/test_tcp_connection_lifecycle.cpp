@@ -9,6 +9,7 @@
 #include "gamenet/core/net/SocketsOps.h"
 
 #include "support/SocketPair.h"
+#include "support/StreamRead.h"
 #include "support/TcpConnectionHarness.h"
 #include "support/TestAssert.h"
 #include <any>
@@ -92,10 +93,7 @@ int main() {
     GAMENET_TEST_ASSERT(closeCallback);
     GAMENET_TEST_ASSERT(connection->disconnected());
 
-    char response[16] = {};
-    const auto readBytes = gamenet::net::sockets::read(pair.peerFd, response, sizeof(response));
-    GAMENET_TEST_ASSERT(readBytes == 4);
-    GAMENET_TEST_ASSERT(std::string(response, 4) == "pong");
+    gamenet::test::expectTestPayload(pair.peerFd, "pong");
 
     return 0;
 }
