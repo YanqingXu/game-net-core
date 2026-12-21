@@ -45,7 +45,7 @@ Run the verifier and emit the deterministic historical diff:
 ```text
 python tests/api/test_public_api_manifest.py
 python tools/compare_public_api_manifest.py \
-  --compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json \
+  --compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json \
   --fail-on-compatibility-decision \
   --fail-on-stable-surface-review \
   --compatibility-output public-api-compatibility-diff.json \
@@ -71,7 +71,7 @@ Cross-line changes such as the current 0.2 preview to 0.3 candidate comparison
 still require review, but they do not claim to violate the 0.3-within-line
 promise. The raw changes remain present in the evidence even when the decision
 flag is false. The blocking gate separately compares the manifest with the
-API-R1 reviewed 0.3 snapshot. That comparison must remain a zero diff; stable
+[NS5 reviewed 0.3 snapshot](../reviews/ns5-tcp-lifecycle-review.md). That comparison must remain a zero diff; stable
 header/target additions, removals, moves, and fingerprint changes all fail the
 stable-surface gate. The separate compatibility output archives this same-line
 result instead of conflating it with the historical 0.2-to-0.3 diff.

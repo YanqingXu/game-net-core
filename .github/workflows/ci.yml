@@ -100,7 +100,7 @@ jobs:
           python3 tests/api/test_public_api_manifest.py
           python3 tests/api/test_experimental_io_uring_api_manifest.py
           python3 tools/compare_public_api_manifest.py \
-            --compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json \
+            --compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json \
             --fail-on-compatibility-decision \
             --fail-on-stable-surface-review \
             --compatibility-output ci-evidence/public-api-compatibility-diff.json \
@@ -260,7 +260,7 @@ jobs:
             --output ci-evidence/manifest.json \
             --artifact-name 'ci-evidence-${{ github.job }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}' \
             --require-canonical-artifact-name \
-            --command 'python3 tools/compare_public_api_manifest.py --compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json --fail-on-compatibility-decision --fail-on-stable-surface-review --compatibility-output ci-evidence/public-api-compatibility-diff.json --output ci-evidence/public-api-diff.json' \
+            --command 'python3 tools/compare_public_api_manifest.py --compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json --fail-on-compatibility-decision --fail-on-stable-surface-review --compatibility-output ci-evidence/public-api-compatibility-diff.json --output ci-evidence/public-api-diff.json' \
             --command 'cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGAMENET_BUILD_TESTING=ON -DGAMENET_ENABLE_TLS=OFF -DGAMENET_ENABLE_EXPERIMENTAL=OFF' \
             --command 'python3 tools/verify_ctest_inventory.py --test-dir build --expected-total 141 --output ci-evidence/ctest-inventory.json' \
             --command 'python3 tools/run_linux_ci_build.py build build' \

@@ -900,7 +900,7 @@ def main() -> None:
     require(self_hosted_job, "--expected-total 2")
     require(
         self_hosted_job,
-        "--compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json",
+        "--compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json",
     )
     require(self_hosted_job, "--fail-on-compatibility-decision")
     require(self_hosted_job, "--fail-on-stable-surface-review")
@@ -976,7 +976,7 @@ def main() -> None:
     ) == 6
     require(workflow, "python3 tools/compare_public_api_manifest.py")
     assert workflow.count(
-        "--compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json"
+        "--compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json"
     ) == 2
     assert workflow.count("--fail-on-compatibility-decision") == 2
     assert workflow.count("--fail-on-stable-surface-review") == 2

@@ -1,0 +1,150 @@
+{
+  "baseline": {
+    "commit": "6b292156e3e94d3389e9f3b8513445e7eb4ab541",
+    "compatibility_line": "0.3",
+    "package_version": "0.3.0",
+    "path": "api/baselines/v0.3.0-perf-r1-reviewed.json",
+    "schema": "gamenet.public_api_snapshot.v1",
+    "tag": "api-r1-perf-r1-reviewed-surface"
+  },
+  "candidate": {
+    "compatibility_line": "0.3",
+    "package_version": "0.3.1",
+    "path": "api/public_api_manifest.json",
+    "release_label": "v0.3.1-production-candidate",
+    "schema": "gamenet.public_api_manifest.v2"
+  },
+  "changes": {
+    "headers": {
+      "added": [
+        {
+          "category": "provisional",
+          "name": "include/gamenet/kcp/KcpTransport.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/kcp_transport/KcpTransportEndpoint.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/rpc/RpcChannel.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/rpc/RpcCodec.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/rpc/RpcTransport.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/rpc_tls/RpcTlsSession.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/tls/TlsContext.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/tls/TlsStream.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/udp/UdpPeer.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/udp/UdpSocket.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/udp_transport/UdpTransportEndpoint.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/websocket/WebSocketCodec.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/websocket/WebSocketSession.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/websocket/WebSocketTransport.h"
+        },
+        {
+          "category": "provisional",
+          "name": "include/gamenet/websocket_tls/WebSocketTlsSession.h"
+        }
+      ],
+      "category_moves": [],
+      "removed": []
+    },
+    "stable_header_fingerprint_changes": [
+      {
+        "after": "bb3e255da3e4bf03ff2916f9b84503756db20b9af622d0bb21b25f7e89a30088",
+        "before": "86430ee090250e014d47336ab2a0e5ffbdf0c9a4ba555e6c8e8d04788b5e7552",
+        "header": "include/gamenet/core/net/TcpConnection.h"
+      },
+      {
+        "after": "ef609c31334e31c2a0e0d7d625d009a26e8b38e6c564ccbce91b6cbfa1841cf8",
+        "before": "bcbec650c0cdbdc229ddc8217884e2f976781e4f9b39e1a1afecd3f6bf4f5b60",
+        "header": "include/gamenet/core/net/TcpServer.h"
+      }
+    ],
+    "targets": {
+      "added": [
+        {
+          "category": "provisional",
+          "name": "GameNet::kcp"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::kcp_transport"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::rpc"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::rpc_tls"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::tls"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::udp"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::udp_transport"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::websocket"
+        },
+        {
+          "category": "provisional",
+          "name": "GameNet::websocket_tls"
+        }
+      ],
+      "category_moves": [],
+      "removed": []
+    }
+  },
+  "schema": "gamenet.public_api_diff.v1",
+  "summary": {
+    "compatibility_decision_reasons": [
+      "stable header fingerprint changed: include/gamenet/core/net/TcpConnection.h",
+      "stable header fingerprint changed: include/gamenet/core/net/TcpServer.h"
+    ],
+    "compatibility_decision_required": true,
+    "has_changes": true,
+    "same_compatibility_line": true,
+    "stable_surface_review_required": true
+  }
+}

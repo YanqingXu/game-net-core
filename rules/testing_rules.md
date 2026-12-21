@@ -564,6 +564,9 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
   operation, notice, callback frame, or lease remains
 
 ## 5.1 Runtime Profile Required Test Examples
+- Profile clients that start a nonblocking connect share one deadline for
+  connection progress and the complete write. A pending first write can be
+  retried until that deadline. Partial progress never resets the deadline.
 - the cross-Profile integration contract must execute the same real framed TCP
   echo and graceful-stop lifecycle through Profiles A/B/C/D, compare a narrow
   normalized outcome, and still assert each Profile's distinct handoff,

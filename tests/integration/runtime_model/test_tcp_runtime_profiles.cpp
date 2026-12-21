@@ -13,6 +13,7 @@
 
 #include "support/ClientSocket.h"
 #include "support/LoopTest.h"
+#include "support/ProfileClient.h"
 #include "support/TestAssert.h"
 
 #include <array>
@@ -102,36 +103,8 @@ std::string encodeFrame(
     return std::move(*encoded);
 }
 
-bool isConnectPendingWrite(int error) noexcept {
-#ifdef _WIN32
-    return error == WSAENOTCONN || error == WSAEALREADY;
-#else
-    return error == ENOTCONN || error == EALREADY;
-#endif
-}
-
 bool writeEventually(gamenet::net::SocketFd fd, std::string_view bytes) {
-    std::size_t offset = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 4s;
-    while (offset < bytes.size() && std::chrono::steady_clock::now() < deadline) {
-        const auto written = gamenet::net::sockets::write(
-            fd, bytes.data() + offset, bytes.size() - offset);
-        if (written > 0) {
-            offset += static_cast<std::size_t>(written);
-            continue;
-        }
-        const auto error = gamenet::net::sockets::lastError();
-        if (!gamenet::net::sockets::isWouldBlock(error) &&
-            !gamenet::net::sockets::isInProgress(error) &&
-            !gamenet::net::sockets::isInterrupted(error) &&
-            !isConnectPendingWrite(error)) {
-            std::cerr << "client write failed: "
-                      << gamenet::net::sockets::errorMessage(error) << '\n';
-            return false;
-        }
-        std::this_thread::sleep_for(1ms);
-    }
-    return offset == bytes.size();
+    return gamenet::test::writeProfileBytes(fd, bytes, 4s);
 }
 
 bool readEchoEventually(

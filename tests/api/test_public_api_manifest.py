@@ -148,21 +148,89 @@ def main() -> None:
         {"name": "GameNet::websocket", "category": "provisional"},
         {"name": "GameNet::websocket_tls", "category": "provisional"},
     ]
-    assert reviewed_difference["summary"]["compatibility_decision_required"] is False
+    assert reviewed_difference["summary"]["compatibility_decision_required"] is True
+    assert [
+        change["header"]
+        for change in reviewed_difference["changes"]["stable_header_fingerprint_changes"]
+    ] == [
+        "include/gamenet/core/net/TcpConnection.h",
+        "include/gamenet/core/net/TcpServer.h",
+    ]
+    ns5_path = "api/baselines/v0.3.1-ns5-reviewed.json"
+    ns5_snapshot = json.loads((repo_root / ns5_path).read_text(encoding="utf-8"))
+    assert ns5_snapshot["source"] == {
+        "tag": "api-r1-ns5-reviewed-surface",
+        "commit": "ee0368e6ac8e7693740d864b9ab2d4cd2d8d065f",
+    }
+    ns5_commit = ns5_snapshot["source"]["commit"]
+    ns5_tag = ns5_snapshot["source"]["tag"]
+    assert subprocess.check_output(
+        ["git", "rev-parse", "--verify", f"refs/tags/{ns5_tag}^{{commit}}"],
+        cwd=repo_root, text=True,
+    ).strip() == ns5_commit
+    assert subprocess.check_output(
+        ["git", "cat-file", "-t", f"refs/tags/{ns5_tag}"],
+        cwd=repo_root, text=True,
+    ).strip() == "tag"
+    verifier._verify_snapshot_against_git(
+        repo_root, ns5_snapshot, ns5_commit, reviewed_provenance_errors
+    )
+    assert reviewed_provenance_errors == []
+    # The independent io_uring inventory must not mask missing stable entries.
+    incomplete = copy.deepcopy(ns5_snapshot)
+    incomplete["headers"]["stable_core"].remove("include/gamenet/core/net/TcpServer.h")
+    incomplete["targets"]["stable_core"].remove("GameNet::core")
+    missing: list[str] = []
+    verifier._verify_snapshot_against_git(repo_root, incomplete, ns5_commit, missing)
+    assert any("Git header inventory mismatch" in error for error in missing)
+    assert any("Git target inventory mismatch" in error for error in missing)
+    # These three classes each have one public section followed by one
+    # private section. Compare the public declarations of the two checkpoints.
+    for stem in ("TcpClient", "TcpConnection", "TcpServer"):
+        header = f"include/gamenet/core/net/{stem}.h"
+        declarations = []
+        for commit in (reviewed_snapshot["source"]["commit"], ns5_commit):
+            text = subprocess.check_output(
+                ["git", "show", f"{commit}:{header}"], cwd=repo_root, encoding="utf-8"
+            )
+            assert text.count("\nprivate:") == text.count("\npublic:") == 1
+            declarations.append(
+                verifier.normalize_cpp_public_surface(text.split("\nprivate:")[0])
+            )
+        assert declarations[0] == declarations[1], header
+    ns5_difference = comparer.build_diff(
+        ns5_snapshot, manifest, baseline_path=ns5_path,
+        candidate_path="api/public_api_manifest.json", verify_historical_reference=False,
+    )
+    assert ns5_difference["summary"] == {
+        "has_changes": False,
+        "same_compatibility_line": True,
+        "stable_surface_review_required": False,
+        "compatibility_decision_required": False,
+        "compatibility_decision_reasons": [],
+    }
+    for filename, expected in (
+        ("ns5-public-api-diff.json", reviewed_difference),
+        ("ns5-public-api-compatibility-diff.json", ns5_difference),
+    ):
+        archived = repo_root / "docs" / "reviews" / filename
+        assert json.loads(archived.read_text(encoding="utf-8")) == expected
     changed_candidate = copy.deepcopy(manifest)
-    changed_reviewed_header = reviewed_snapshot["headers"]["stable_core"][0]
+    changed_reviewed_header = ns5_snapshot["headers"]["stable_core"][0]
     changed_candidate["stable_header_fingerprints"][changed_reviewed_header] = "0" * 64
     changed_reviewed_difference = comparer.build_diff(
-        reviewed_snapshot,
+        ns5_snapshot,
         changed_candidate,
-        baseline_path="api/baselines/v0.3.0-perf-r1-reviewed.json",
+        baseline_path=ns5_path,
         candidate_path="api/public_api_manifest.json",
         verify_historical_reference=False,
     )
     assert changed_reviewed_difference["summary"]["compatibility_decision_required"] is True
+    perf_candidate = candidate_from_snapshot(reviewed_snapshot, baseline_reference)
+    perf_candidate["release_label"] = "v0.3.0-production-candidate"
     additive_difference = comparer.build_diff(
         prior_reviewed_snapshot,
-        manifest,
+        perf_candidate,
         baseline_path="api/baselines/v0.3.0-api-r1-reviewed.json",
         candidate_path="api/public_api_manifest.json",
         verify_historical_reference=False,
@@ -194,30 +262,7 @@ def main() -> None:
             / "perf-r1-public-api-additive-diff.json"
         ).read_text(encoding="utf-8")
     )
-    # Reproduce the archived review with its original candidate version.
-    archived_candidate = copy.deepcopy(manifest)
-    archived_candidate["targets"]["provisional"].remove("GameNet::kcp")
-    archived_candidate["targets"]["provisional"].remove("GameNet::kcp_transport")
-    archived_candidate["headers"]["provisional"].remove("include/gamenet/kcp_transport/KcpTransportEndpoint.h")
-    archived_candidate["headers"]["provisional"].remove("include/gamenet/kcp/KcpTransport.h")
-    archived_candidate["targets"]["provisional"].remove("GameNet::udp")
-    archived_candidate["targets"]["provisional"].remove("GameNet::udp_transport")
-    archived_candidate["headers"]["provisional"].remove("include/gamenet/udp_transport/UdpTransportEndpoint.h")
-    archived_candidate["headers"]["provisional"].remove("include/gamenet/udp/UdpSocket.h")
-    archived_candidate["headers"]["provisional"].remove("include/gamenet/udp/UdpPeer.h")
-    archived_candidate["package_version"] = "0.3.0"
-    archived_candidate["release_label"] = "v0.3.0-production-candidate"
-    archived_candidate["targets"]["provisional"].remove("GameNet::websocket")
-    archived_candidate["targets"]["provisional"].remove("GameNet::websocket_tls")
-    for header in ("include/gamenet/websocket/WebSocketCodec.h", "include/gamenet/websocket/WebSocketSession.h", "include/gamenet/websocket/WebSocketTransport.h", "include/gamenet/websocket_tls/WebSocketTlsSession.h"):
-        archived_candidate["headers"]["provisional"].remove(header)
-    archived_candidate["targets"]["provisional"].remove("GameNet::rpc")
-    archived_candidate["targets"]["provisional"].remove("GameNet::tls")
-    archived_candidate["targets"]["provisional"].remove("GameNet::rpc_tls")
-    for header in ("include/gamenet/rpc/RpcChannel.h", "include/gamenet/rpc/RpcCodec.h",
-                   "include/gamenet/rpc/RpcTransport.h", "include/gamenet/rpc_tls/RpcTlsSession.h",
-                   "include/gamenet/tls/TlsContext.h", "include/gamenet/tls/TlsStream.h"):
-        archived_candidate["headers"]["provisional"].remove(header)
+    archived_candidate = perf_candidate
     assert archived_additive_difference == comparer.build_diff(
         prior_reviewed_snapshot, archived_candidate,
         baseline_path="api/baselines/v0.3.0-api-r1-reviewed.json",
@@ -414,7 +459,7 @@ def main() -> None:
                 "--repo-root",
                 str(repo_root),
                 "--compatibility-baseline",
-                "api/baselines/v0.3.0-perf-r1-reviewed.json",
+                ns5_path,
                 "--fail-on-compatibility-decision",
                 "--fail-on-stable-surface-review",
                 "--compatibility-output",
@@ -430,7 +475,7 @@ def main() -> None:
         assert json.loads(cli_output.read_text(encoding="utf-8")) == current_difference
         assert (
             json.loads(cli_compatibility_output.read_text(encoding="utf-8"))
-            == reviewed_difference
+            == ns5_difference
         )
 
         for addition_kind in ("header", "target"):
@@ -442,11 +487,11 @@ def main() -> None:
                 addition_root
                 / "api"
                 / "baselines"
-                / "v0.3.0-perf-r1-reviewed.json"
+                / "v0.3.1-ns5-reviewed.json"
             )
             addition_reviewed.parent.mkdir(parents=True, exist_ok=True)
             addition_reviewed.write_text(
-                json.dumps(reviewed_snapshot), encoding="utf-8"
+                json.dumps(ns5_snapshot), encoding="utf-8"
             )
             addition_candidate = copy.deepcopy(manifest)
             if addition_kind == "header":
@@ -474,7 +519,7 @@ def main() -> None:
                     "--repo-root",
                     str(addition_root),
                     "--compatibility-baseline",
-                    "api/baselines/v0.3.0-perf-r1-reviewed.json",
+                    ns5_path,
                     "--fail-on-stable-surface-review",
                     "--compatibility-output",
                     str(addition_output),

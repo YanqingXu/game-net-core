@@ -449,7 +449,7 @@ def main() -> None:
     require(self_hosted_ci, "python3 tools/compare_public_api_manifest.py", workflow)
     require(
         self_hosted_ci,
-        "--compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json",
+        "--compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json",
         workflow,
     )
     require(self_hosted_ci, "--fail-on-compatibility-decision", workflow)
