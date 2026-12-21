@@ -39,7 +39,8 @@ class GateEvidence(unittest.TestCase):
             self.manifest["commands"][name] = {"argv": argv, "exit_code": 66 if name == "probe-race" else 0}
             self.write(name + "-command.json", json.dumps(argv))
             self.write(name + ".log", "")
-        names = [FAULT_TEST, *[f"baseline.test.{i}" for i in range(132)], *sorted(CONTRACTS | UDP_CONTRACTS)]
+        focused = sorted(CONTRACTS | UDP_CONTRACTS)
+        names = [FAULT_TEST, *[f"baseline.test.{i}" for i in range(FULL_TEST_COUNT - len(focused) - 1)], *focused]
         tests = [{"name": name, "properties": [{"name": "LABELS", "value": ["kcp"] if name in CONTRACTS else []}]} for name in names]
         self.write("inventory.log", json.dumps({"tests": tests}))
         suite = ET.Element("testsuite")

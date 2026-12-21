@@ -17,6 +17,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -87,6 +88,7 @@ struct TcpServer::GracefulStopState {
     TcpServerStopFuture future;
     mutable std::mutex mutex;
     bool completed{false};
+    bool observed{false};  // protected by TcpServer::gracefulStopMutex_
     bool begun{false};
     bool forceStarted{false};
     std::size_t initialConnectionCount{0};
@@ -95,11 +97,13 @@ struct TcpServer::GracefulStopState {
     TimerId timeoutTimer;
 };
 
-struct TcpServer::WorkerStopParticipant {
+struct TcpServer::WorkerStopParticipant
+    : std::enable_shared_from_this<WorkerStopParticipant> {
     enum class Command {
         None,
         Graceful,
         Force,
+        Retire,  // destruction. Base bookkeeping is already released.
     };
 
     struct EstablishmentRollback {
@@ -128,7 +132,7 @@ struct TcpServer::WorkerStopParticipant {
     std::mutex mutex;
     std::uint64_t generation{0};
     Command command{Command::None};
-    bool callbacksInstalled{false};
+    bool commandStarted{false};
     bool forceIssued{false};
     bool locallyQuiet{false};
     bool quietReported{false};
@@ -139,6 +143,15 @@ struct TcpServer::WorkerStopParticipant {
     std::unordered_set<std::string> pendingConnectionNames;
     std::vector<std::shared_ptr<EstablishmentRollback>>
         establishmentRollbacks;
+
+    // Owner-only until close. Splice the reserved entry across both
+    // directions of the handshake without allocating in a close callback.
+    using Entries = std::list<TcpConnectionPtr>;
+    Entries live;
+    Entries closed;    // mutex, owner -> base
+    Entries released;  // mutex, base -> owner
+    void retireOnOwner();
+    bool establishOnOwner(const TcpConnectionPtr& connection);
 };
 
 struct TcpServer::AggregateStopState {
@@ -175,6 +188,7 @@ TcpServer::TcpServer(EventLoop* loop, const InetAddress& listenAddr, std::string
 
 TcpServer::~TcpServer() {
     loop_->assertInLoopThread();
+    startupPhase_.store(StartupPhase::Destroying, std::memory_order_release);
     const auto gracefulState = gracefulStopStateSnapshot();
     if (gracefulState && !gracefulState->isCompleted()) {
         gracefulState->complete(TcpServerStopResult{
@@ -188,16 +202,9 @@ TcpServer::~TcpServer() {
         acceptor_->stop();
     }
     acceptor_->setNewConnectionCallback({});
-    if (!forceCloseAllConnections()) {
-        threadPool_->stop();
-    }
-    for (const auto& participant : workerStopParticipants_) {
-        if (participant && participant->loop == loop_) {
-            detail::EventLoopLifecycleRegistry::detach(
-                *loop_,
-                participant->source);
-        }
-    }
+    retireConnectionsInLoop();
+    threadPool_->stop();
+    clearStopParticipantsAfterJoin();
     std::shared_ptr<EventLoopLifecycleSource> stopSource;
     {
         std::lock_guard lock(stopLifecycleMutex_);
@@ -210,7 +217,7 @@ TcpServer::~TcpServer() {
 
 void TcpServer::assertConfigurable(const char* operation) const {
     loop_->assertInLoopThread();
-    if (started_.load(std::memory_order_relaxed)) {
+    if (startupPhase_.load(std::memory_order_relaxed) != StartupPhase::Idle) {
         throw std::logic_error(
             std::string("TcpServer ") + operation +
             " must be configured before start");
@@ -306,21 +313,27 @@ void TcpServer::setAdmissionMetricCallback(
 
 PostResult TcpServer::tryMarkConnectionAuthenticated(
     const TcpConnectionPtr& connection) noexcept {
-    if (!connection) {
+    if (!connection ||
+        startupPhase_.load(std::memory_order_acquire) == StartupPhase::Destroying) {
         return PostResult::OwnerUnavailable;
     }
 
-    std::weak_ptr<void> lifetime = lifetimeToken_;
-    auto mark = [this, lifetime, connection] {
-        if (lifetime.lock()) {
-            markConnectionAuthenticatedInLoop(connection);
-        }
-    };
+    const std::weak_ptr<TcpConnection> identity = connection;
     if (loop_->isInLoopThread()) {
-        mark();
+        markConnectionAuthenticatedInLoop(connection->name(), identity);
         return PostResult::Accepted;
     }
-    return loop_->executor().post(std::move(mark));
+    try {
+        std::weak_ptr<void> lifetime = lifetimeToken_;
+        return loop_->executor().post(
+            [this, lifetime, identity, name = connection->name()] {
+                if (lifetime.lock()) {
+                    markConnectionAuthenticatedInLoop(name, identity);
+                }
+            });
+    } catch (...) {
+        return PostResult::QueueFull;
+    }
 }
 
 TcpServerAdmissionStats TcpServer::admissionStats() const noexcept {
@@ -376,18 +389,21 @@ std::size_t TcpServer::connectionCount() const {
 
 void TcpServer::start() {
     loop_->assertInLoopThread();
-    bool expected = false;
-    if (!started_.compare_exchange_strong(expected, true)) {
+    if (startupPhase_.load(std::memory_order_relaxed) != StartupPhase::Idle) {
         return;
     }
+    startupPhase_.store(StartupPhase::Initializing, std::memory_order_relaxed);
 
+    if (stopped_) {
+        // A caller may have observed AlreadyStopped after failed init.
+        // Existing futures keep their result, but a retry needs its own stop.
+        std::lock_guard lock(gracefulStopMutex_);
+        if (gracefulStopState_ && gracefulStopState_->isCompleted()) {
+            gracefulStopState_.reset();
+        }
+    }
     stopped_ = false;
     try {
-        workerStopParticipants_.clear();
-        {
-            std::lock_guard lock(outputMemoryBudgetsMutex_);
-            loopOutputBudgets_.clear();
-        }
         std::weak_ptr<void> lifetime = lifetimeToken_;
         const auto userThreadInit = threadInitCallback_;
         threadPool_->start(
@@ -410,14 +426,20 @@ void TcpServer::start() {
                 }
             });
     } catch (...) {
+        clearStopParticipantsAfterJoin();
         {
             std::lock_guard lock(outputMemoryBudgetsMutex_);
             loopOutputBudgets_.clear();
         }
-        workerStopParticipants_.clear();
-        started_.store(false, std::memory_order_relaxed);
         stopped_ = true;
+        startupPhase_.store(StartupPhase::Idle, std::memory_order_relaxed);
+        driveStopLifecycleInLoop();
         throw;
+    }
+    startupPhase_.store(StartupPhase::Started, std::memory_order_relaxed);
+    driveStopLifecycleInLoop();
+    if (stopped_) {
+        return;
     }
     std::weak_ptr<void> lifetime = lifetimeToken_;
     loop_->runInLoop([this, lifetime] {
@@ -428,6 +450,9 @@ void TcpServer::start() {
 }
 
 void TcpServer::stop() {
+    if (startupPhase_.load(std::memory_order_acquire) == StartupPhase::Destroying) {
+        return;
+    }
     immediateStopRequested_.store(true, std::memory_order_release);
     if (loop_->isInLoopThread()) {
         driveStopLifecycleInLoop();
@@ -443,11 +468,19 @@ TcpServerStopFuture TcpServer::stopGracefully(TcpServerStopOptions options) {
     {
         std::lock_guard lock(gracefulStopMutex_);
         if (gracefulStopState_) {
+            gracefulStopState_->observed = true;
             return gracefulStopState_->future;
         }
         state = std::make_shared<GracefulStopState>();
+        state->observed = true;
         state->options = options;
         gracefulStopState_ = state;
+        if (startupPhase_.load(std::memory_order_acquire) == StartupPhase::Destroying) {
+            state->complete(TcpServerStopResult{
+                .outcome = TcpServerStopOutcome::ServerDestroyed,
+            });
+            return state->future;
+        }
     }
 
     if (loop_->isInLoopThread()) {
@@ -497,13 +530,26 @@ void TcpServer::registerWorkerStopParticipant(EventLoop* workerLoop) {
         std::make_shared<WorkerStopParticipant>(
             workerLoop,
             *baseSource);
-    const auto source = detail::EventLoopLifecycleRegistry::attach(
+    // Reserve ownership before attaching the callback. A failed vector
+    // allocation cannot leave an untracked node on the base loop.
+    workerStopParticipants_.push_back(participant);
+    participant->source = detail::EventLoopLifecycleRegistry::attach(
         *workerLoop,
         [participant] {
             driveWorkerStopParticipant(participant);
         });
-    participant->source = source;
-    workerStopParticipants_.push_back(std::move(participant));
+}
+
+void TcpServer::clearStopParticipantsAfterJoin() {
+    loop_->assertInLoopThread();
+    // Pool rollback or stop has already destroyed worker loops. Only the
+    // zero-worker participant can still be retained by a live registry.
+    for (const auto& participant : workerStopParticipants_) {
+        if (participant->loop == loop_) {
+            detail::EventLoopLifecycleRegistry::detach(*loop_, participant->source);
+        }
+    }
+    workerStopParticipants_.clear();
 }
 
 namespace {
@@ -613,13 +659,19 @@ bool drainEstablishmentRollbacks(
 
 void TcpServer::driveStopLifecycleInLoop() {
     loop_->assertInLoopThread();
+    // A zero-worker initializer can re-enter stop before pool startup has
+    // committed. Do not signal a participant that may still be rolled back.
+    const auto phase = startupPhase_.load(std::memory_order_relaxed);
+    if (phase == StartupPhase::Initializing || phase == StartupPhase::Destroying) {
+        return;
+    }
 
     for (const auto& participant : workerStopParticipants_) {
+        releaseClosedConnectionsInLoop(participant);
         for (;;) {
             using Rollback =
                 WorkerStopParticipant::EstablishmentRollback;
             std::shared_ptr<Rollback> rollback;
-            TcpConnectionPtr connection;
             {
                 std::lock_guard lock(participant->mutex);
                 const auto found = std::find_if(
@@ -636,10 +688,9 @@ void TcpServer::driveStopLifecycleInLoop() {
                 rollback = *found;
                 rollback->resolution =
                     Rollback::Resolution::BaseRollbackInProgress;
-                connection = rollback->connection;
             }
 
-            if (connection) {
+            if (const auto& connection = rollback->connection) {
                 const auto current = connections_.find(connection->name());
                 if (current != connections_.end() &&
                     current->second == connection) {
@@ -657,6 +708,9 @@ void TcpServer::driveStopLifecycleInLoop() {
                     rollback->resolution =
                         Rollback::Resolution::Disarmed;
                 }
+                // A pending owner visit can consume Disarmed as soon as we
+                // unlock. Leave the linked record as the sole rollback owner.
+                rollback.reset();
             }
             // Base bookkeeping no longer owns the failed connection. The
             // participant callback now reclaims the rollback record and its
@@ -718,6 +772,7 @@ void TcpServer::beginAggregateStopInLoop(
         connectionsByLoop;
     for (const auto& [name, connection] : connections_) {
         (void)name;
+        (void)connection->cancelPendingEstablishment();
         connectionsByLoop[connection->getLoop()].push_back(connection);
     }
 
@@ -736,7 +791,7 @@ void TcpServer::beginAggregateStopInLoop(
                 force
                 ? WorkerStopParticipant::Command::Force
                 : WorkerStopParticipant::Command::Graceful;
-            participant->callbacksInstalled = false;
+            participant->commandStarted = false;
             participant->forceIssued = false;
             participant->locallyQuiet = assigned.empty();
             participant->quietReported = false;
@@ -791,11 +846,8 @@ void TcpServer::requestAggregateForceInLoop(
         return;
     }
     aggregate->forceStarted = true;
-    if (aggregate->gracefulState) {
-        aggregate->gracefulState->forceStarted = true;
-        aggregate->gracefulState->forcedConnectionCount =
-            connections_.size();
-    }
+    aggregate->gracefulState->forceStarted = true;
+    aggregate->gracefulState->forcedConnectionCount = connections_.size();
 
     for (const auto& participant : aggregate->participants) {
         bool signal = false;
@@ -818,13 +870,82 @@ void TcpServer::requestAggregateForceInLoop(
     }
 }
 
+bool TcpServer::WorkerStopParticipant::establishOnOwner(
+    const TcpConnectionPtr& connection) {
+    loop->assertInLoopThread();
+    {
+        std::unique_lock lock(mutex);
+        if (command != Command::None) {
+            const auto stopping = command == Command::Retire ? 0 : generation;
+            lock.unlock();
+            connection->connectDestroyed();
+            if (stopping != 0) {
+                workerConnectionClosed(shared_from_this(), stopping, connection);
+            }
+            return true;  // stop took over the rollback
+        }
+    }
+
+    const auto entry = live.insert(live.end(), connection);
+    try {
+        const auto weak = weak_from_this();
+        connection->setCloseCallback([weak, entry](const TcpConnectionPtr& conn) {
+            conn->connectDestroyed();
+            const auto participant = weak.lock();
+            if (!participant) {
+                return;  // base-loop IOCP completion after server destruction
+            }
+            std::uint64_t stopping = 0;
+            {
+                std::lock_guard lock(participant->mutex);
+                if (participant->command == Command::Retire) {
+                    return;  // retirement owns the live entry
+                }
+                stopping = participant->generation;
+                if (stopping == 0) {
+                    participant->closed.splice(
+                        participant->closed.end(), participant->live, entry);
+                }
+            }
+            if (stopping != 0) {
+                participant->live.erase(entry);
+                workerConnectionClosed(participant, stopping, conn);
+            } else {
+                (void)participant->baseSource.signal();
+            }
+        });
+        if (!connection->tryEstablishInLoop()) {
+            live.erase(entry);
+            return false;
+        }
+        return true;
+    } catch (...) {
+        live.erase(entry);
+        throw;
+    }
+}
+
+void TcpServer::WorkerStopParticipant::retireOnOwner() {
+    loop->assertInLoopThread();
+    // The base no longer owns these records or submits new work. Pending
+    // establishment functors retain their connections and observe retirement.
+    closed.clear();
+    released.clear();
+    connections.clear();
+    establishmentRollbacks.clear();
+    // Synchronous close and callback re-entry leave this iteration stable.
+    // Pending IOCP cancellations retain their own connection until close.
+    for (const auto& connection : live) {
+        connection->forceClose();
+    }
+    live.clear();
+}
+
 void TcpServer::workerConnectionClosed(
     const std::shared_ptr<WorkerStopParticipant>& participant,
     std::uint64_t generation,
     const TcpConnectionPtr& connection) {
     participant->loop->assertInLoopThread();
-    connection->connectDestroyed();
-
     bool notifyBase = false;
     {
         std::lock_guard lock(participant->mutex);
@@ -856,17 +977,24 @@ void TcpServer::driveWorkerStopParticipant(
     const bool establishmentStillArming =
         drainEstablishmentRollbacks(participant);
 
+    WorkerStopParticipant::Entries released;
     std::uint64_t generation = 0;
     WorkerStopParticipant::Command initialCommand =
         WorkerStopParticipant::Command::None;
-    std::vector<TcpConnectionPtr> installConnections;
+    std::vector<TcpConnectionPtr> initialConnections;
     std::vector<TcpConnectionPtr> forceConnections;
     bool notifyBaseQuiet = false;
-    bool notifyBaseAck = false;
-    bool detach = false;
+    bool finishRelease = false;
+    std::vector<TcpConnectionPtr> retiring;
 
     {
-        std::lock_guard lock(participant->mutex);
+        std::unique_lock lock(participant->mutex);
+        if (participant->command == WorkerStopParticipant::Command::Retire) {
+            lock.unlock();
+            participant->retireOnOwner();
+            return;
+        }
+        released.splice(released.end(), participant->released);
         generation = participant->generation;
         if (generation == 0) {
             if (establishmentStillArming) {
@@ -875,10 +1003,13 @@ void TcpServer::driveWorkerStopParticipant(
             return;
         }
 
-        if (!participant->callbacksInstalled) {
-            participant->callbacksInstalled = true;
+        if (!participant->commandStarted) {
+            // A normal close may have raced the base's stop snapshot.
+            // The aggregate now retains every such connection until ack.
+            released.splice(released.end(), participant->closed);
+            participant->commandStarted = true;
             initialCommand = participant->command;
-            installConnections = participant->connections;
+            initialConnections = participant->connections;
             if (initialCommand ==
                 WorkerStopParticipant::Command::Force) {
                 participant->forceIssued = true;
@@ -903,31 +1034,14 @@ void TcpServer::driveWorkerStopParticipant(
             participant->locallyQuiet &&
             participant->establishmentRollbacks.empty() &&
             !participant->ackReported) {
-            participant->ackReported = true;
-            participant->connections.clear();
+            retiring.swap(participant->connections);
             participant->connectionNames.clear();
             participant->pendingConnectionNames.clear();
-            notifyBaseAck = true;
-            detach = true;
+            finishRelease = true;
         }
     }
 
-    for (const auto& connection : installConnections) {
-        std::weak_ptr<WorkerStopParticipant> weakParticipant =
-            participant;
-        connection->setCloseCallback(
-            [weakParticipant, generation](
-                const TcpConnectionPtr& closedConnection) {
-                if (const auto locked = weakParticipant.lock()) {
-                    workerConnectionClosed(
-                        locked,
-                        generation,
-                        closedConnection);
-                } else {
-                    closedConnection->connectDestroyed();
-                }
-            });
-
+    for (const auto& connection : initialConnections) {
         if (connection->disconnected()) {
             workerConnectionClosed(
                 participant,
@@ -962,13 +1076,23 @@ void TcpServer::driveWorkerStopParticipant(
         }
     }
 
-    if (notifyBaseQuiet || notifyBaseAck) {
+    if (finishRelease) {
+        // The last context destructor may itself call stop(). It must see
+        // neither a held participant lock nor an already published ack.
+        initialConnections.clear();
+        forceConnections.clear();
+        released.clear();
+        retiring.clear();
+        std::lock_guard lock(participant->mutex);
+        participant->ackReported = true;
+    }
+    if (notifyBaseQuiet || finishRelease) {
         (void)participant->baseSource.signal();
     }
     if (establishmentStillArming) {
         (void)participant->source.signal();
     }
-    if (detach) {
+    if (finishRelease) {
         detail::EventLoopLifecycleRegistry::detach(
             *participant->loop,
             participant->source);
@@ -1047,23 +1171,28 @@ void TcpServer::finishAggregateStopInLoop() {
     }
     aggregate->joined = true;
 
-    if (aggregate->gracefulState &&
-        aggregate->gracefulState->timeoutTimer.valid()) {
-        loop_->cancel(aggregate->gracefulState->timeoutTimer);
-        aggregate->gracefulState->timeoutTimer = {};
+    const auto& state = aggregate->gracefulState;
+    if (state->timeoutTimer.valid()) {
+        loop_->cancel(state->timeoutTimer);
+        state->timeoutTimer = {};
     }
 
     clearConnectionAdmission();
     threadPool_->stop();
-    if (aggregate->gracefulState) {
-        aggregate->gracefulState->complete(TcpServerStopResult{
-            .outcome = aggregate->outcome,
-            .initialConnectionCount =
-                aggregate->gracefulState->initialConnectionCount,
-            .forcedConnectionCount =
-                aggregate->gracefulState->forcedConnectionCount,
-        });
+    // Arrival during join still observes this generation. Only retire
+    // an unobserved immediate result, so a later first request can
+    // distinguish an already stopped server from a repeated observer.
+    {
+        std::lock_guard lock(gracefulStopMutex_);
+        if (!state->observed && gracefulStopState_ == state) {
+            gracefulStopState_.reset();
+        }
     }
+    state->complete(TcpServerStopResult{
+        .outcome = aggregate->outcome,
+        .initialConnectionCount = state->initialConnectionCount,
+        .forcedConnectionCount = state->forcedConnectionCount,
+    });
     aggregateStopState_.reset();
 }
 
@@ -1077,8 +1206,22 @@ void TcpServer::stopInLoop() {
     if (stopped_) {
         return;
     }
+    // Publish the completion before stopping admission. A foreign caller
+    // may have just published a graceful request after the base snapshot.
+    std::shared_ptr<GracefulStopState> state;
+    {
+        std::lock_guard lock(gracefulStopMutex_);
+        if (!gracefulStopState_) {
+            gracefulStopState_ = std::make_shared<GracefulStopState>();
+        }
+        state = gracefulStopState_;
+    }
+    state->begun = true;
+    state->forceStarted = true;
+    state->initialConnectionCount = connections_.size();
+    state->forcedConnectionCount = state->initialConnectionCount;
     beginAggregateStopInLoop(
-        {},
+        state,
         TcpServerStopOutcome::ForcedByImmediateStop,
         true);
 }
@@ -1140,30 +1283,6 @@ void TcpServer::forceGracefulStopInLoop(
     }
     state->forcedConnectionCount = connections_.size();
     requestAggregateForceInLoop(outcome);
-}
-
-void TcpServer::finishGracefulStopInLoop(
-    const std::shared_ptr<GracefulStopState>& state,
-    TcpServerStopOutcome outcome) {
-    loop_->assertInLoopThread();
-    if (state->isCompleted()) {
-        return;
-    }
-    if (state->timeoutTimer.valid()) {
-        loop_->cancel(state->timeoutTimer);
-        state->timeoutTimer = {};
-    }
-    if (aggregateStopState_ &&
-        aggregateStopState_->gracefulState == state) {
-        aggregateStopState_->outcome = outcome;
-        return;
-    }
-    threadPool_->stop();
-    state->complete(TcpServerStopResult{
-        .outcome = outcome,
-        .initialConnectionCount = state->initialConnectionCount,
-        .forcedConnectionCount = state->forcedConnectionCount,
-    });
 }
 
 std::shared_ptr<TcpServer::GracefulStopState> TcpServer::gracefulStopStateSnapshot() const {
@@ -1365,19 +1484,28 @@ void TcpServer::driveAuthenticationDeadlines() {
         if (current == connections_.end()) {
             continue;
         }
-        const auto connection = current->second;
         const auto peer = peerByConnection_.find(connectionName);
         const std::string peerAddress =
             peer == peerByConnection_.end()
             ? std::string{}
             : peer->second;
 
+        // The metric may unblock a worker or re-enter stop. Record the
+        // decision first, while a pending owner still has a rollback record.
+        const bool cancelled = current->second->cancelPendingEstablishment();
         authenticationTimeouts_.fetch_add(1, std::memory_order_relaxed);
         emitAdmissionMetric(
             TcpServerAdmissionEvent::AuthenticationTimedOut,
             peerAddress,
             connectionName);
-        connection->forceClose();
+        if (!cancelled) {
+            // The observer may have retired the target and released its
+            // final owner. Names are unique within this server.
+            const auto remaining = connections_.find(connectionName);
+            if (remaining != connections_.end()) {
+                remaining->second->forceClose();
+            }
+        }
     }
 
     if (!ready.readyRemaining ||
@@ -1397,15 +1525,16 @@ void TcpServer::driveAuthenticationDeadlines() {
 }
 
 void TcpServer::markConnectionAuthenticatedInLoop(
-    const TcpConnectionPtr& connection) {
+    const std::string& name, const std::weak_ptr<TcpConnection>& identity) {
     loop_->assertInLoopThread();
-    const auto current = connections_.find(connection->name());
-    if (current == connections_.end() || current->second != connection) {
+    const auto current = connections_.find(name);
+    if (current == connections_.end() ||
+        identity.owner_before(current->second) ||
+        current->second.owner_before(identity)) {
         return;
     }
 
-    const auto deadline =
-        authenticationDeadlines_.find(connection->name());
+    const auto deadline = authenticationDeadlines_.find(name);
     if (deadline == authenticationDeadlines_.end()) {
         return;
     }
@@ -1415,11 +1544,11 @@ void TcpServer::markConnectionAuthenticatedInLoop(
     authenticationDeadlines_.erase(deadline);
 
     authenticatedConnections_.fetch_add(1, std::memory_order_relaxed);
-    const auto peer = peerByConnection_.find(connection->name());
+    const auto peer = peerByConnection_.find(name);
     emitAdmissionMetric(
         TcpServerAdmissionEvent::Authenticated,
         peer == peerByConnection_.end() ? std::string{} : peer->second,
-        connection->name());
+        name);
 }
 
 void TcpServer::releaseConnectionAdmission(
@@ -1595,7 +1724,7 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
         rollback.reset();
         return rollback;
     };
-    const auto establishmentRollback =
+    auto establishmentRollback =
         armEstablishmentRollback();
     if (!establishmentRollback) {
         LOG_ERROR
@@ -1663,14 +1792,6 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
             connectionDeadlineKey);
         admissionTracked = true;
 
-        std::weak_ptr<void> lifetime = lifetimeToken_;
-        CloseCallback closeCallback =
-            [this, lifetime](const TcpConnectionPtr& conn) {
-                if (lifetime.lock()) {
-                    removeConnection(conn);
-                }
-            };
-
         EventLoop::Functor establish =
             [connection,
              participant,
@@ -1681,7 +1802,6 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
              writeCompleteCallback = writeCompleteCallback_,
              closeInfoCallback = closeInfoCallback_,
              callbackExceptionHandler = callbackExceptionHandler_,
-             closeCallback = std::move(closeCallback),
              backpressureOptions = backpressureOptions_,
              loopOutputBudget = std::move(loopOutputBudget),
              serverOutputBudget = serverOutputBudget_,
@@ -1707,8 +1827,11 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
                         std::move(closeInfoCallback));
                     connection->setCallbackExceptionHandler(
                         std::move(callbackExceptionHandler));
-                    connection->setCloseCallback(std::move(closeCallback));
-                    connection->connectEstablished();
+                    if (!participant->establishOnOwner(connection)) {
+                        rollbackOwnerEstablishmentFailure(
+                            participant, establishmentRollback, connection);
+                        return;
+                    }
                     resolveEstablishmentRollback(
                         participant,
                         establishmentRollback,
@@ -1755,6 +1878,10 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
             return;
         }
 
+        // Accepted observers can synchronously drain the map and hand the
+        // last reference back to a worker before this stack unwinds.
+        connection.reset();
+        establishmentRollback.reset();
         acceptedConnections_.fetch_add(1, std::memory_order_relaxed);
         emitAdmissionMetric(
             TcpServerAdmissionEvent::Accepted,
@@ -1772,143 +1899,69 @@ void TcpServer::newConnection(SocketFd sockfd, const InetAddress& peerAddr) {
     }
 }
 
-void TcpServer::removeConnection(const TcpConnectionPtr& connection) {
-    std::weak_ptr<void> lifetime = lifetimeToken_;
-    loop_->runInLoop([this, lifetime, connection] {
-        if (lifetime.lock()) {
-            removeConnectionInLoop(connection);
-        }
-    });
-}
-
-void TcpServer::removeConnectionInLoop(const TcpConnectionPtr& connection) {
+void TcpServer::releaseClosedConnectionsInLoop(
+    const std::shared_ptr<WorkerStopParticipant>& participant) {
     loop_->assertInLoopThread();
-    if (aggregateStopState_ && !aggregateStopState_->joined) {
-        // The active aggregate owns worker cleanup and base-map release for
-        // this generation. A normal close notification already committed
-        // before stop is deliberately coalesced into that handshake.
-        return;
-    }
-    const auto erased = connections_.erase(connection->name());
-    if (erased == 0) {
-        return;
-    }
-    threadPool_->recordConnectionClosed(connection->getLoop());
-    releaseConnectionAdmission(connection->name());
-
-    EventLoop* connectionLoop = connection->getLoop();
-    connectionLoop->queueInLoop([connection] { connection->connectDestroyed(); });
-
-    const auto state = gracefulStopStateSnapshot();
-    if (state && !state->isCompleted() && !state->forceStarted && connections_.empty()) {
-        std::weak_ptr<void> lifetime = lifetimeToken_;
-        loop_->queueInLoop([this, lifetime, state] {
-            if (!lifetime.lock()) {
-                state->complete(TcpServerStopResult{
-                    .outcome = TcpServerStopOutcome::ServerDestroyed,
-                    .initialConnectionCount = state->initialConnectionCount,
-                    .forcedConnectionCount = state->forcedConnectionCount,
-                });
-                return;
-            }
-            if (!state->isCompleted() && !state->forceStarted && connections_.empty()) {
-                finishGracefulStopInLoop(state, TcpServerStopOutcome::Drained);
-            }
-        });
-    }
-}
-
-bool TcpServer::forceCloseAllConnections() {
-    clearConnectionAdmission();
-    auto connections = std::move(connections_);
-    connections_.clear();
-    if (connections.empty()) {
-        return false;
-    }
-    for (const auto& [name, connection] : connections) {
-        (void)name;
-        threadPool_->recordConnectionClosed(connection->getLoop());
-    }
-
-    // The destructor has revoked the server lifetime. Retire connections on
-    // their owners; the pool's thread destructors join after draining them.
-    for (auto& [name, connection] : connections) {
-        (void)name;
-        EventLoop* connectionLoop = connection->getLoop();
-        connectionLoop->runInLoop([connection] {
-            connection->setCloseCallback([](const TcpConnectionPtr& conn) {
-                conn->connectDestroyed();
-            });
-            if (!connection->disconnected()) {
-                connection->forceClose();
-                return;
-            }
-            connection->connectDestroyed();
-        });
-    }
-
-    return true;
-}
-
-bool TcpServer::forceCloseAllConnectionsForGraceful(
-    const std::shared_ptr<GracefulStopState>& state,
-    TcpServerStopOutcome outcome) {
-    clearConnectionAdmission();
-    auto connections = std::move(connections_);
-    connections_.clear();
-    if (connections.empty()) {
-        return false;
-    }
-    for (const auto& [name, connection] : connections) {
-        (void)name;
-        threadPool_->recordConnectionClosed(connection->getLoop());
-    }
-
-    auto remaining = std::make_shared<std::atomic<std::size_t>>(connections.size());
-    std::weak_ptr<void> lifetime = lifetimeToken_;
-    EventLoop* baseLoop = loop_;
-    EventLoopThreadPool* threadPool = threadPool_.get();
-    auto notifyClosed = [remaining, lifetime, baseLoop, threadPool, state, outcome] {
-        if (remaining->fetch_sub(1) != 1) {
-            return;
+    WorkerStopParticipant::Entries batch;
+    {
+        std::lock_guard lock(participant->mutex);
+        if (participant->generation != 0) {
+            return;  // aggregate owns all remaining map entries
         }
-
-        baseLoop->runInLoop([lifetime, threadPool, state, outcome] {
-            if (!lifetime.lock()) {
-                state->complete(TcpServerStopResult{
-                    .outcome = TcpServerStopOutcome::ServerDestroyed,
-                    .initialConnectionCount = state->initialConnectionCount,
-                    .forcedConnectionCount = state->forcedConnectionCount,
-                });
-                return;
-            }
-            threadPool->stop();
-            state->complete(TcpServerStopResult{
-                .outcome = outcome,
-                .initialConnectionCount = state->initialConnectionCount,
-                .forcedConnectionCount = state->forcedConnectionCount,
-            });
-        });
-    };
-
-    for (auto& [name, connection] : connections) {
-        (void)name;
-        EventLoop* connectionLoop = connection->getLoop();
-        connectionLoop->runInLoop([connection, notifyClosed] {
-            connection->setCloseCallback([notifyClosed](const TcpConnectionPtr& conn) {
-                conn->connectDestroyed();
-                notifyClosed();
-            });
-            if (!connection->disconnected()) {
-                connection->forceClose();
-                return;
-            }
-            connection->connectDestroyed();
-            notifyClosed();
-        });
+        batch.splice(batch.end(), participant->closed);
     }
+    if (batch.empty()) {
+        return;
+    }
+    for (const auto& connection : batch) {
+        const auto current = connections_.find(connection->name());
+        if (current != connections_.end() && current->second == connection) {
+            connections_.erase(current);
+            threadPool_->recordConnectionClosed(connection->getLoop());
+            releaseConnectionAdmission(connection->name());
+        }
+    }
+    // A worker retains the last server reference until base release. In
+    // zero-worker mode this frame already executes on the right owner.
+    if (participant->loop != loop_) {
+        {
+            std::lock_guard lock(participant->mutex);
+            participant->released.splice(participant->released.end(), batch);
+        }
+        (void)participant->source.signal();
+    }
+}
 
-    return true;
+void TcpServer::retireConnectionsInLoop() {
+    loop_->assertInLoopThread();
+    clearConnectionAdmission();
+    for (const auto& [name, connection] : connections_) {
+        (void)name;
+        (void)connection->cancelPendingEstablishment();
+        threadPool_->recordConnectionClosed(connection->getLoop());
+    }
+    connections_.clear();
+
+    // No further base turn is available during destruction. Publish the
+    // release first, then let each owner finish without calling the server.
+    for (const auto& participant : workerStopParticipants_) {
+        {
+            std::lock_guard lock(participant->mutex);
+            if (participant->ackReported) {
+                continue;  // aggregate stop may already have joined this loop
+            }
+            participant->command = WorkerStopParticipant::Command::Retire;
+        }
+        if (participant->loop == loop_) {
+            (void)drainEstablishmentRollbacks(participant);
+            participant->retireOnOwner();
+        } else {
+            // Commit before pool stop seals admission. An active disconnect
+            // callback can itself be waiting to observe worker quiescence.
+            // quit drains this signal and IOCP cancellations before join.
+            (void)participant->source.signal();
+        }
+    }
 }
 
 }  // namespace gamenet::net

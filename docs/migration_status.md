@@ -94,8 +94,8 @@ completion. See `intents/modules/rpc.intent.md`, `plan.md` and
 `NO-PROMOTION` decisions below remain consumer-comparison history; they do not
 block this separately authorized feature. Coroutines remain deferred; WebSocket/UDP/KCP have separate authorization; TLS has its own TLS-C1 authorization. Development work does not create a release.
 
-The current inventory is 133 configured CTest tests: 9 unit tests, 109 contract tests, and
-15 integration tests, with 105 threading and 110 lifecycle labels.
+The current inventory is 141 configured CTest tests: 9 unit tests, 117 contract tests, and
+15 integration tests, with 113 threading and 118 lifecycle labels.
 
 Historical audit field preserved by contract — Last checked: 2026-07-11
 
@@ -739,7 +739,7 @@ the source of truth.
 
 | Formal | Active | Deferred | Legacy | Explicit verification paths |
 | ---: | ---: | ---: | ---: | ---: |
-| 80 | 54 | 15 | 11 | 279 |
+| 80 | 54 | 15 | 11 | 289 |
 
 ## Historical Production-Hardening Evidence
 

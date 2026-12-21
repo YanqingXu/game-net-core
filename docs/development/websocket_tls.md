@@ -85,7 +85,7 @@ are described in [WSS close hardening](wss_close_interop.md).
 The test certificate issuer supplies SKI/AKI for strict X.509 verification;
 there is no insecure verification bypass.
 
-`.github/workflows/websocket-tls.yml` runs Windows/Linux Release (143 tests),
+`.github/workflows/websocket-tls.yml` runs Windows/Linux Release (151 tests),
 Linux ASan/UBSan, Linux TSan and Windows ASan (ten WS/TLS/RPC-TLS/WSS tests).
 Every lane runs real independent WSS peers and installed Core/WS/WSS consumers.
 Release also builds and installs WS-only, TLS-only and both-OFF packages.

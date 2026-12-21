@@ -143,11 +143,11 @@
     "include/gamenet/core/net/SocketsOps.h": "01f41163df8a3b356808c0a6a9ecbb75aaa6174a63ab81305ce1d8693aa8e53d",
     "include/gamenet/core/net/TcpClient.h": "f69080c0a61572251ca8c90b6aa6ca4804b90c66868dc33ea33196a92d45ae9f",
     "include/gamenet/core/net/TcpClientControl.h": "b94a3da603300fc0742209ad558f9cf0e66197a1ea10ca1abec4a5be29786c2c",
-    "include/gamenet/core/net/TcpConnection.h": "86430ee090250e014d47336ab2a0e5ffbdf0c9a4ba555e6c8e8d04788b5e7552",
+    "include/gamenet/core/net/TcpConnection.h": "bb3e255da3e4bf03ff2916f9b84503756db20b9af622d0bb21b25f7e89a30088",
     "include/gamenet/core/net/TcpConnectionClose.h": "d8441b5901bb3639412c2b527581164890d959ed63bda870dcd18f45ca32e1c6",
     "include/gamenet/core/net/TcpConnectionOptions.h": "519691853ea869a965864ec77aea794cbda6ec4bfe587f0dc0ad7edf56d793b7",
     "include/gamenet/core/net/TcpOutputMemoryBudget.h": "48dfb0dfac06bcc03025ef77a29e3807b1155fc597349b596e7066e3ded18a94",
-    "include/gamenet/core/net/TcpServer.h": "bcbec650c0cdbdc229ddc8217884e2f976781e4f9b39e1a1afecd3f6bf4f5b60",
+    "include/gamenet/core/net/TcpServer.h": "ef609c31334e31c2a0e0d7d625d009a26e8b38e6c564ccbce91b6cbfa1841cf8",
     "include/gamenet/core/net/TimerId.h": "fae430a027e854081bc498551e5fdec8dfbc767c60092758a675043a0aee4315",
     "include/gamenet/core/net/TimerOptions.h": "6e16268a780dfc436d426b4d49e3d2b4b3f72ab45cfcf14e747652a07f63fbc0",
     "include/gamenet/core/net/TimerQueue.h": "9074a693720f979f062dd1069aed04de19e0cb9e7c41d7aeee109a057081b00d"

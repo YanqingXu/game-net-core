@@ -113,7 +113,7 @@ exceptions/reference release, stop/start races and eventual weak-state expiry.
 Windows additionally injects pre-submission allocation/native rejection and
 stops while real read and write operations await terminal consumption.
 
-The dedicated workflow runs Windows/Linux Release (138 tests each), Windows
+The dedicated workflow runs Windows/Linux Release (146 tests each), Windows
 ASan and Linux ASan/UBSan/TSan (five UDP tests each), independent peers and
 installed consumers. Release lanes additionally build physical OFF packages.
 Exact commit/run/attempt, commands, JUnit, logs, executable/file hashes and

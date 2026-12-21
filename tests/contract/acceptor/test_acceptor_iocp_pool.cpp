@@ -115,13 +115,12 @@ void testFixedPoolBurstAndStopReentry() {
     }
 
     const auto listenAddress = acceptor->listenAddress();
-    std::thread clients([listenAddress] {
-        std::array<gamenet::net::SocketFd, kClientCount> sockets{};
+    // connectTestClient may return while the nonblocking connect is still
+    // pending. Keep every peer open through its AcceptEx callback.
+    std::array<gamenet::net::SocketFd, kClientCount> sockets{};
+    std::thread clients([listenAddress, &sockets] {
         for (auto& socket : sockets) {
             socket = gamenet::test::connectTestClient(listenAddress);
-        }
-        for (const auto socket : sockets) {
-            gamenet::test::closeTestSocket(socket);
         }
     });
 
@@ -131,6 +130,9 @@ void testFixedPoolBurstAndStopReentry() {
     });
     loop.loop();
     clients.join();
+    for (const auto socket : sockets) {
+        gamenet::test::closeTestSocket(socket);
+    }
 
     GAMENET_TEST_ASSERT(acceptor);
     acceptor.reset();

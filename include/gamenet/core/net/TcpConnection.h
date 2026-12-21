@@ -83,6 +83,9 @@ public:
     void send(const void* data, std::size_t len);
     // Admission is bounded across both owner-thread buffered bytes and
     // cross-thread payloads accepted but not yet executed by the owner loop.
+    // Shutdown drains accepted output. Force-close discards queued sends
+    // when the owner observes the request. Already submitted I/O may complete
+    // or be canceled. Each reservation settles once, including shared budgets.
     TcpSendResult trySend(std::string_view message);
     TcpSendResult trySend(const void* data, std::size_t len);
     // Compatibility terminal requests intentionally discard the PostResult
@@ -129,6 +132,8 @@ public:
     void setMessageCallback(MessageCallback cb);
     void setHighWaterMarkCallback(HighWaterMarkCallback cb, std::size_t highWaterMark);
     void setWriteCompleteCallback(WriteCompleteCallback cb);
+    // Terminal observer exceptions are reported and cannot retain the
+    // lifecycle slot, including after re-entrant connectDestroyed().
     void setCloseCallback(CloseCallback cb);
     void setCloseInfoCallback(CloseInfoCallback cb);
     void setCallbackExceptionHandler(TcpConnectionCallbackExceptionHandler cb);
@@ -137,11 +142,16 @@ public:
     void connectDestroyed();
 
 private:
+    // TcpServer may withdraw a pending admission from the base loop.
+    // Only the connection owner commits or rolls back establishment.
+    bool cancelPendingEstablishment();
+    bool tryEstablishInLoop();
     void handleRead(gamenet::base::Timestamp receiveTime);
     void handleWrite();
     void handleClose();
     void handleError(int savedErrno = 0);
 
+    bool canWriteInLoop() const noexcept;
 #ifdef _WIN32
     void sendReservedInLoop(std::string payload);
 #else
@@ -221,6 +231,7 @@ private:
     bool channelAdded_{false};
     bool channelRemoved_{false};
     bool forceClosePending_{false};
+    bool establishmentCancelled_{false};  // guarded by lifecycleSourceMutex_
     TcpConnectionPtr forceCloseGuard_;
     mutable std::mutex lifecycleSourceMutex_;
     std::shared_ptr<EventLoopLifecycleSource> lifecycleSource_;

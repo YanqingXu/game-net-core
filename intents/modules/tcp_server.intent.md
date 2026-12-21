@@ -61,6 +61,20 @@ It is the lifecycle boundary between listening infrastructure and per-connection
 ## 4. Core Invariants
 - base loop owns connection map mutation
 - close/remove path must not dereference a destroyed TcpServer
+- before publishing a connection, its owner reserves one retirement entry.
+  A terminal close retires the Channel and lifecycle node on that owner,
+  then notifies the base through an existing lifecycle source. The base
+  releases the matching map, load, admission and deadline exactly once.
+  The worker releases the retirement reference after base acknowledgement.
+  Neither direction depends on ordinary or reserved functor capacity
+- destruction on the base loop revokes server access and releases base
+  bookkeeping before requesting owner teardown. A queued establishment
+  that observes retirement rolls back without publishing a connection.
+  Worker completion requires no further base dispatch. The base must never
+  wait on its own loop for a pending IOCP completion
+- if aggregate stop wins before owner establishment, that task retires the
+  provisional connection on its owner and acknowledges the same generation.
+  Accepted stays cumulative and no connected/disconnected pair is published
 - connection creation and removal remain explicit and loop-safe
 - backpressure configuration must not mutate worker-loop Channel state directly from base loop code
 - output-memory options are immutable after start. Budget identities are
@@ -94,6 +108,24 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   is continued without waiting a full driver interval
 - the peer rate table has an explicit finite capacity; an unseen peer is
   rejected rather than allowing abuse tracking itself to grow without bound
+- pool startup owns its new per-loop budgets and stop participants until
+  initialization succeeds. On failure, propagate the original exception after
+  pool rollback and remove the zero-worker registration from the surviving
+  base loop. Preserve the server's own stop source and unrelated registrations
+- failed initialization permits another `start()` on the same server. An
+  AlreadyStopped result observed between attempts stays valid for its callers
+  and cannot satisfy a subsequent successful start's stop operation
+- stop requested inside thread initialization waits for startup resolution.
+  Successful startup processes it before listening. Failed startup settles
+  graceful observers as AlreadyStopped after pool rollback, without arming
+  a stop generation against provisional participants
+- aggregate stop and destruction revoke unpublished establishment through
+  the same gate as authentication expiry. A worker already registering its
+  Channel must still win publication before it can report a connection
+- the base releases provisional connection and rollback references before
+  Accepted observers run. Queued authentication marks carry only identity.
+  No admission observer may pin the worker's final connection reference
+  across re-entrant removal or shutdown
 - each worker aggregate has one stop generation; repeated immediate/graceful
   requests coalesce and stale generations cannot affect a restarted server
 - worker cleanup never waits synchronously for the base loop; it signals one
@@ -103,8 +135,19 @@ It is the lifecycle boundary between listening infrastructure and per-connection
 - a worker ack is published only after it observes BaseReleased, removes all
   server-owned Channels/callback links for the generation, and can no longer
   call the base TcpServer
-- thread-pool quit/join starts only after every participating worker has acked;
-  the graceful future becomes ready only after join
+- explicit stop starts thread-pool quit/join after every participating
+  worker has acked. The graceful future becomes ready only after join
+- destruction supersedes any unfinished stop with ServerDestroyed. After
+  base release the worker's committed retirement and completion obligations
+  drain during quit before join returns, without a further base handshake
+- destruction seals stop admission before invoking teardown callbacks.
+  Re-entry during the destructor cannot replace retirement with a force
+  command. A new graceful observer then receives ServerDestroyed and a
+  reentrant authentication request returns OwnerUnavailable. Callers
+  must never access the server after destruction returns
+- workers drop connection references outside the participant mutex before
+  publishing their final acknowledgement. Context destruction can re-enter
+  a live server's stop APIs
 - enabling the listen socket's reuse-port option does not imply per-worker
   accept ownership. A topology change requires Linux/epoll churn evidence that
   isolates base-loop ready-backlog drain as the bottleneck, plus new listener,
@@ -146,7 +189,7 @@ It is the lifecycle boundary between listening infrastructure and per-connection
 ---
 
 ## 5. Threading Rules
-- newConnection/removeConnectionInLoop run on base loop thread
+- newConnection and releaseClosedConnectionsInLoop run on the base loop
 - accept-error policy callbacks run on the base loop thread
 - connectEstablished/connectDestroyed run on owning connection loop
 - output reservation may originate on any sender thread; it mutates only
@@ -195,6 +238,15 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   failure, or stop releases every accepted scope exactly once
 - if authentication completion and its deadline race, whichever base-loop task
   executes first wins, and the later task is a no-op
+- before publishing AuthenticationTimedOut, the base records cancellation
+  against any still-unpublished connection. The owner serializes publication
+  with this request. If cancellation wins, the owner closes the provisional
+  socket without starting a read or publishing connection callbacks. The
+  existing rollback handshake releases load, map and admission once. If
+  publication wins, the normal owner close path remains available
+- an immediate stop in progress shares its original counts and completion
+  with stopGracefully observers. Stopping admission alone is insufficient
+  to report AlreadyStopped
 - stopping or removing a connection cancels its generation-tagged
   authentication deadline and releases active-per-peer accounting exactly once
 - an aggregate worker stop signal that returns Accepted must eventually reach
@@ -228,6 +280,25 @@ It is the lifecycle boundary between listening infrastructure and per-connection
 ---
 
 ## 7. Test Contracts
+- `tests/contract/tcp_server/test_tcp_server_start_rollback.cpp`
+  checks lifecycle capacity across repeated base initialization failures,
+  partial worker startup, retry, stop completion and destruction
+- `tests/contract/tcp_server/test_tcp_server_authentication_before_establishment.cpp`
+  holds the owner before setup and between registration and publication,
+  exercises stop re-entry before and after owner rollback, confirms final
+  release on the worker, peer close and admission reuse, and checks
+  authentication on the next peer
+- `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
+  verifies shared observations before and after join, including foreign
+  observers, zero workers and a late first request after an immediate stop
+- `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
+  destroys an active server with both worker queues full and verifies
+  owner close, completion drain and worker join. It also covers a queued
+  establishment at destruction and zero-worker quit after destruction
+- `tests/contract/tcp_server/test_tcp_server_saturated_removal.cpp`
+  closes on base and worker loops while both base queues are full, then
+  reuses the same admission slot before stop. It also checks owner release
+  during re-entrant stop from an Accepted observer
 - new connections are assigned to a loop and registered there
 - configured round-robin, least-connections, queue-lag, and consistent-hash
   policies preserve exact worker assignment/load release
@@ -280,8 +351,9 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   exact base map/load/admission rollback, no connection callback, peer fd
   close, later healthy admission, and convergent stop
 - `tests/contract/tcp_server/test_tcp_server_release_handshake.cpp` verifies
-  generation-tagged worker cleanup, base release before Channel destruction,
-  stale ack rejection, callback re-entry, and exact-once join
+  generation-tagged worker cleanup, base release before worker ack,
+  callback re-entry and exact-once join. It also re-enters stop from Accepted
+  before zero-worker establishment for zero and nonzero drain deadlines
 - `tests/contract/tcp_server/test_tcp_server_output_memory.cpp` verifies
   setup-time validation, per-loop/server/shared-global injection, typed
   rejection, hysteretic recovery snapshots, and zero pending bytes after

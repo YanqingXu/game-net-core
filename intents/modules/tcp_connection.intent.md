@@ -104,6 +104,18 @@ inline inside TcpConnection.
 - graceful half-close waits for all reserved output, including accepted sends
   still held by executor closures across multiple functor-budget rounds. A
   Channel with no write interest is not proof that accepted output is empty
+- `kDisconnecting` permits draining accepted output only while the close phase
+  is `Open` and the owner sees no force-close request. From `Closing` through
+  `Closed`, queued sends discard their own reservations without appending a
+  segment, enabling write interest, submitting I/O or reporting a write error
+- the owner rechecks write eligibility after re-entrant backpressure handling
+  and before submitting another IOCP chunk. A force request observed at that
+  boundary stops continuation even before the lifecycle node runs. An operation
+  already in progress may complete or be canceled
+- a closure that has transferred its payload to the transport owes no further
+  release. Write progress releases completed bytes, and terminal cleanup after
+  completion drain releases only the remaining buffered bytes. Each release
+  covers the connection, loop, server and configured global budget
 - the last reservation release or rollback signals the lifecycle node while
   graceful half-close is pending; direct writes and rejected optional
   write-complete notifications cannot strand that transition
@@ -178,6 +190,9 @@ inline inside TcpConnection.
 - disconnected and close callbacks run only after the socket is closed and
   completion obligations are zero; TcpServer/TcpClient removal observes the
   structured close result
+- TcpServer can cancel unpublished establishment when an authentication
+  deadline wins. The owner commits kConnected together with lifecycle source
+  publication or rolls back without starting I/O or invoking user callbacks
 
 ---
 
@@ -320,6 +335,9 @@ inline inside TcpConnection.
   exceptions are reported and force-close only the offending connection
 - disconnected and close callback exceptions are reported and contained;
   remaining lifecycle callbacks and remove-before-destroy cleanup still run
+- terminal lifecycle detach is independent of Channel removal. If a close
+  observer throws before or after re-entering connectDestroyed, the owner
+  still releases the lifecycle slot exactly once after completion drain
 - an exception observer is diagnostic only: if it throws, the fixed connection
   close/cleanup policy still applies
 - structured close reasons distinguish at least PeerEof, Reset,
@@ -341,6 +359,11 @@ inline inside TcpConnection.
 ---
 
 ## 9. Test Contracts
+- `tests/contract/tcp_server/test_tcp_server_authentication_before_establishment.cpp`
+  verifies owner-side cancellation while the lifecycle source is unavailable
+- `tests/contract/tcp_connection/test_tcp_connection_close_exception.cpp`
+  reuses a single lifecycle slot after throwing close observers, including
+  re-entrant detach, and verifies one exception report per connection
 - cross-thread send executes on owner loop thread
 - `tests/contract/tcp_connection/test_tcp_connection_cross_thread_state.cpp`
   verifies non-owner-thread state observation across connect and close transitions
@@ -411,6 +434,9 @@ inline inside TcpConnection.
   TcpServer injects distinct loop/server/optional shared-global budgets,
   reports the rejecting scope, exposes low-frequency snapshots, and releases
   all scopes after close/stop
+- `tests/contract/tcp_connection/test_tcp_connection_force_close_queued_output.cpp`
+  checks four-scope accounting across forced close with queued and in-flight
+  output, including IOCP cancellation drain and partial-write continuation
 - `tests/contract/tcp_connection/test_tcp_connection_repeated_force_close.cpp`
   verifies repeated forceClose teardown remains single-shot
 - `tests/contract/tcp_connection/test_tcp_connection_repeated_connect_destroyed.cpp`

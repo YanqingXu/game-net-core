@@ -3,8 +3,13 @@
 
 #pragma once
 
-// Source-private deterministic seam for the accepted-fd construction
-// transaction. Installed callers cannot inject constructor failures.
+// Source-private deterministic seams for accepted-fd setup and publication.
+
+#include <functional>
+
+namespace gamenet::net {
+class TcpConnection;
+}
 
 namespace gamenet::net::detail {
 
@@ -17,6 +22,10 @@ bool tcpConnectionConstructionFailureObservedSocketOwnerForTesting() noexcept;
 class TcpConnectionConstructionHarness final {
 public:
     TcpConnectionConstructionHarness() = delete;
+
+    // Test builds only. One-shot on the calling owner thread, after Channel
+    // and lifecycle registration but before the publication lock is taken.
+    static void beforeNextPublication(std::function<void(TcpConnection&)> callback);
 
     static void failNextBeforeSocketClaim() noexcept {
         injectNextTcpConnectionConstructionFailureForTesting();

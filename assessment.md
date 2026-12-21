@@ -1,6 +1,10 @@
 # 总体判断
 
-RPC-C1（2026-11-11）新增 provisional callback RPC：当前默认测试基线为 133
+NS1–NS5 的默认测试基线为 141（9 unit、117 contract、15 integration），
+其中 113 项带 threading 标签，118 项带 lifecycle 标签。Linux experimental 基线为 152。
+这些数字来自 CTest 配置清单，历史验证结果保留各自的提交和范围。
+
+RPC-C1（2026-11-11）新增 provisional callback RPC：当时默认测试基线为 133
 （9 unit、109 contract、15 integration），Linux experimental 基线为 143。
 这是配置库存；以下冻结提交的历史测试结果继续只属于各自提交。
 

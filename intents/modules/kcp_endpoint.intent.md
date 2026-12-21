@@ -143,7 +143,7 @@ required discovery with the correct component diagnostic.
 - tests/ci/run_kcp_contracts.py: all five existing Windows/Linux sanitizer lanes,
   unchanged independent upstream interoperability, installed ON/OFF consumer
   isolation and the new dual-process examples.
-- tests/ci/run_clang_tsan_gate.py: complete 143-test inventory, existing custom-new
+- tests/ci/run_clang_tsan_gate.py: complete 151-test inventory, existing custom-new
   semantics, atomic exit 0 and expected heap-race exit 66, with independent readback.
 - tests/fuzz/kcp/fuzz_kcp_protocol.cpp and tests/fuzz/kcp/fuzz_kcp_session.cpp:
   preserve bounded 20k-per-target protocol/state regression and original oracles.

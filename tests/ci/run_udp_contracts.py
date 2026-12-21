@@ -12,7 +12,7 @@ CONTRACTS={'unit.udp.test_udp_options','contract.udp.test_udp_socket','integrati
 INTEROP={'implementation':'python.socket','families':[4,6],'generations':8,'datagrams':48,'empty_datagrams':8,'truncated_datagrams':16,'status':'passed'}
 def verify_inventory(document):
     tests=document.get('tests',[]);names=[t['name'] for t in tests]
-    if len(names)!=138 or len(set(names))!=138:raise ValueError('UDP inventory must be exactly 138')
+    if len(names)!=146 or len(set(names))!=146:raise ValueError('UDP inventory must be exactly 146')
     selected=set()
     for t in tests:
         props={p['name']:p['value'] for p in t.get('properties',[])}

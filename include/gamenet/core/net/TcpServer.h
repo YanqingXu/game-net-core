@@ -71,7 +71,8 @@ struct TcpServerAdmissionOptions {
     std::chrono::milliseconds connectionAttemptWindow{1000};
     // Bounds abuse-accounting memory when the per-peer rate limit is enabled.
     std::size_t maxTrackedPeerAddresses{65536};
-    // Zero disables the authentication deadline.
+    // Zero disables the authentication deadline. Expiry before owner
+    // publication retires the socket without connection callbacks.
     std::chrono::milliseconds unauthenticatedTimeout{0};
     std::chrono::milliseconds authenticationDeadlineResolution{10};
     std::size_t maxAuthenticationTimeoutsPerAdvance{1024};
@@ -141,7 +142,10 @@ public:
     // loop must be non-null and must outlive the server. Construction and
     // destruction are base-loop-only.
     TcpServer(EventLoop* loop, const InetAddress& listenAddr, std::string name, bool reusePort = true);
-    // Destruction is base-loop-only. Connection, message, water-mark, write,
+    // Destruction is base-loop-only. It retires worker connections and joins
+    // the workers even with full functor queues. Base-loop IOCP cancellation
+    // can finish on a later loop turn. The base loop must outlive the server.
+    // Connection, message, water-mark, write,
     // close-info and admission callbacks run on their documented owner loops,
     // may re-enter lifecycle APIs, and follow the installed exception policy.
     ~TcpServer();
@@ -174,7 +178,8 @@ public:
 
     // May be called from any thread. Accepted means the base-loop request was
     // committed; authentication and deadline races resolve in base-loop order.
-    // A null connection returns OwnerUnavailable.
+    // The request does not retain a connection past its owner's retirement.
+    // A null connection or teardown re-entry returns OwnerUnavailable.
     PostResult tryMarkConnectionAuthenticated(
         const TcpConnectionPtr& connection) noexcept;
     TcpServerAdmissionStats admissionStats() const noexcept;
@@ -184,6 +189,9 @@ public:
     std::size_t connectionCount() const;
 
     // start() and destruction are base-loop-only. start() is idempotent.
+    // Pool initialization failure rolls back per-loop budgets and stop
+    // registrations before rethrowing. The same server may retry start().
+    // Stop requested by an initializer is deferred until setup settles.
     void start();
     // Compatibility stop: immediately force-close active connections and
     // intentionally discard the internal typed lifecycle-signal result. Use
@@ -191,6 +199,9 @@ public:
     void stop();
     // Completion becomes ready only after connection teardown and worker-loop
     // join have converged. Repeated calls share the first operation/result.
+    // During an immediate stop this observes ForcedByImmediateStop. A first
+    // observation after that stop has finished reports AlreadyStopped.
+    // A new observer re-entering during destruction sees ServerDestroyed.
     TcpServerStopFuture stopGracefully(TcpServerStopOptions options = {});
 
 private:
@@ -203,6 +214,7 @@ private:
     void stopInLoop();
     void driveStopLifecycleInLoop();
     void registerWorkerStopParticipant(EventLoop* workerLoop);
+    void clearStopParticipantsAfterJoin();
     void beginAggregateStopInLoop(
         const std::shared_ptr<GracefulStopState>& gracefulState,
         TcpServerStopOutcome outcome,
@@ -226,13 +238,10 @@ private:
     void forceGracefulStopInLoop(
         const std::shared_ptr<GracefulStopState>& state,
         TcpServerStopOutcome outcome);
-    void finishGracefulStopInLoop(
-        const std::shared_ptr<GracefulStopState>& state,
-        TcpServerStopOutcome outcome);
     std::shared_ptr<GracefulStopState> gracefulStopStateSnapshot() const;
     void newConnection(SocketFd sockfd, const InetAddress& peerAddr);
-    void removeConnection(const TcpConnectionPtr& connection);
-    void removeConnectionInLoop(const TcpConnectionPtr& connection);
+    void releaseClosedConnectionsInLoop(
+        const std::shared_ptr<WorkerStopParticipant>& participant);
     bool admitPeer(const std::string& peerAddress);
     void trackAcceptedConnection(
         const TcpConnectionPtr& connection,
@@ -240,7 +249,8 @@ private:
         DeadlineKey deadlineKey);
     void ensureAuthenticationDeadlineDriver();
     void driveAuthenticationDeadlines();
-    void markConnectionAuthenticatedInLoop(const TcpConnectionPtr& connection);
+    void markConnectionAuthenticatedInLoop(
+        const std::string& name, const std::weak_ptr<TcpConnection>& identity);
     void releaseConnectionAdmission(const std::string& connectionName);
     void clearConnectionAdmission();
     void prunePeerRateBuckets(std::chrono::steady_clock::time_point now);
@@ -248,10 +258,7 @@ private:
         TcpServerAdmissionEvent event,
         const std::string& peerAddress,
         const std::string& connectionName = {}) noexcept;
-    bool forceCloseAllConnections();
-    bool forceCloseAllConnectionsForGraceful(
-        const std::shared_ptr<GracefulStopState>& state,
-        TcpServerStopOutcome outcome);
+    void retireConnectionsInLoop();
 
     EventLoop* loop_;
     std::string name_;
@@ -267,7 +274,8 @@ private:
     TcpConnectionCallbackExceptionHandler callbackExceptionHandler_;
     TcpServerAdmissionOptions admissionOptions_;
     TcpServerAdmissionMetricCallback admissionMetricCallback_;
-    std::atomic<bool> started_{false};
+    enum class StartupPhase { Idle, Initializing, Started, Destroying };
+    std::atomic<StartupPhase> startupPhase_{StartupPhase::Idle};
     bool stopped_{false};
     std::uint64_t nextConnId_{1};
     std::size_t highWaterMark_{0};

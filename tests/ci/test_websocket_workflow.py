@@ -9,7 +9,7 @@ def rejects(function,value):
     except ValueError:return
     raise AssertionError('invalid WS evidence accepted')
 def main():
-    inventory={'tests':[{'name':n,'properties':[{'name':'LABELS','value':['websocket'] if n in CONTRACTS else ['baseline']}]} for n in [*[f'baseline.test.{n}' for n in range(133)],*sorted(CONTRACTS)]]}
+    inventory={'tests':[{'name':n,'properties':[{'name':'LABELS','value':['websocket'] if n in CONTRACTS else ['baseline']}]} for n in [*[f'baseline.test.{n}' for n in range(141)],*sorted(CONTRACTS)]]}
     verify_inventory(inventory)
     bad=copy.deepcopy(inventory);bad['tests'].pop();rejects(verify_inventory,bad)
     bad=copy.deepcopy(inventory);bad['tests'][-1]['properties'].append({'name':'DISABLED','value':True});rejects(verify_inventory,bad)

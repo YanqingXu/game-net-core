@@ -580,6 +580,11 @@ No other direct mutation path is allowed for core loop state.
 - An accepted explicit connect observed while the current TcpConnection is
   already disconnecting is owner-loop state, separate from automatic retry,
   and survives that old connection's remove callback
+- Direct connection close publishes its intent before owner-loop teardown.
+  Client admission and owner rebind must honor that publication, including
+  while a non-owner shutdown is waiting for lifecycle dispatch. Removal takes
+  the admission mutex before the connection mutex and releases both before
+  Channel cleanup, Connector restart or callback re-entry
 - TcpClientControl calls mutate only their shared generation-tagged mailbox
   and signal one lifecycle node; they never directly read TcpClient fields
 - The control lifecycle callback snapshots the latest request, releases the
@@ -602,6 +607,10 @@ No other direct mutation path is allowed for core loop state.
 - A last output release or rollback may signal the connection lifecycle node
   from either thread. Half-close stays owner-only and cannot depend on normal
   functor capacity or an optional write-complete callback
+- The owner checks for a pending force request and a terminal close phase
+  before transferring accepted output and again before continuing IOCP writes
+  after re-entry. A non-owner may publish the request while the owner is
+  dispatching one batch, before the next lifecycle visit
 - output-memory admission before marshaling may update only the connection's
   fixed atomic connection/loop/server/global reservation chain. It invokes no
   callbacks and grants no cross-thread access to Buffer, Channel, segment, or
@@ -698,20 +707,34 @@ No other direct mutation path is allowed for core loop state.
 - `resetForTesting()` requires a quiescent test boundary
 
 ## 9. TcpServer Shutdown
+- Initialization installs each participant on its own loop. After a failed
+  pool start only the base loop survives. Detach its provisional participant
+  there and never call into a worker loop after the pool has joined it
+- Base dispatch defers stop while the pool initializes. Stop and retirement
+  cancel provisional connections under the owner publication lock. Actual
+  Channel rollback and any completion drain stay on the connection owner
 - Graceful-stop requests may originate on any thread
 - Acceptor state, connection-map state, drain timers, and terminal decisions
   are mutated only on the server base loop
 - Per-connection shutdown and force-close remain marshaled to each connection's
   owner loop
 - Completion is published only after worker-loop join has converged
+- Immediate-stop observers can join the current operation from any thread.
+  The base never holds the observer mutex across worker shutdown or join
 - Base-loop stop admission and each worker aggregate use lifecycle sources, so
   the number of stop-control signals is bounded by workers rather than
   connections
 - Worker cleanup signals base bookkeeping without blocking; base publishes
   generation-tagged BaseReleased only after map/admission release; worker ack
   follows final Channel/callback cleanup
-- Thread-pool quit/join is forbidden before every current worker generation
-  has acked
+- Explicit aggregate stop cannot quit/join the thread pool before every
+  current worker generation has acked
+- Ordinary disconnect and destructor cleanup use pre-registered lifecycle
+  sources even when both pending-functor capacities are exhausted. Destruction
+  revokes the server and releases base state before committing independent
+  worker retirement. Pool quit drains that commitment and cancellation
+  completions before join. A worker must never require another base turn
+  to finish teardown
 - EventLoopThreadPool thread-count/policy configuration, start, stop, loop-list
   observation, loop selection, and connection-load accounting are base-loop-
   only. Off-owner control fails before pool state is read or mutated. Queue-lag
@@ -792,6 +815,9 @@ No other direct mutation path is allowed for core loop state.
   the authentication DeadlineQueue/driver belong to the server base EventLoop
 - Worker-loop authentication completion is a request marshaled through the
   base-loop executor; base-loop execution order resolves deadline races
+- The base records a pre-publication expiry before invoking the timeout
+  metric. The connection owner alone changes transport state. Publication
+  and cancellation serialize without holding a lock across a user callback
 - A driver advance extracts only its configured budget. If ready deadlines
   remain, one base-loop continuation advances another batch; no per-connection
   callback is submitted to a worker or the general functor queue

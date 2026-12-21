@@ -886,16 +886,16 @@ def main() -> None:
         assert target not in tracked_cmake_text
     require(
         roadmap_text,
-        "The current inventory is 133 CTest tests: 9 unit, 109 contract, and 15",
+        "The current inventory is 141 CTest tests: 9 unit, 117 contract, and 15",
         roadmap,
     )
-    require(roadmap_text, "105 threading and 110 lifecycle labels", roadmap)
+    require(roadmap_text, "113 threading and 118 lifecycle labels", roadmap)
     require(
         status_text,
-        "inventory is 133 configured CTest tests: 9 unit tests, 109 contract tests",
+        "inventory is 141 configured CTest tests: 9 unit tests, 117 contract tests",
         migration_status,
     )
-    require(status_text, "105 threading and 110 lifecycle labels", migration_status)
+    require(status_text, "113 threading and 118 lifecycle labels", migration_status)
     require(plan_text, "# game-net-core 执行计划：HP0–HP8、callback RPC 与可选 TLS", plan)
     require(plan_text, "长期方向：`goal.md`", plan)
     require(
@@ -1096,7 +1096,7 @@ def main() -> None:
         f"默认测试基线为 {configured_test_count}",
         assessment,
     )
-    require(assessment_text, "Linux experimental 基线为 136", assessment)
+    require(assessment_text, "Linux experimental 基线为 152", assessment)
     require(status_text, "gamenet.core_benchmark.v2", migration_status)
     require(status_text, "MetricsExporter is active but provisional", migration_status)
     require(

@@ -134,5 +134,5 @@ accepted continuations retire before the next generation or owner destruction.
   and registered cross-platform TLS evidence lanes.
 
 The TLS workflow runs the exact optional inventory and installed consumers.
-Default Core CI remains the 133-test baseline. TLS-enabled adds five tests;
+Default Core CI remains the 141-test baseline. TLS-enabled adds five tests;
 no sanitizer or real-OpenSSL scenario may silently fall back/skip as evidence.
