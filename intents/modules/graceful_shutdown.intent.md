@@ -62,6 +62,9 @@ remaining connections closed.
   without attaching stop work to an unpublished participant
 - a negative timeout is rejected before server state changes
 - timeout force-close and immediate-stop escalation remain single-shot
+- the base loop retires the drain timer when stop completes, escalates to
+  immediate stop, or is superseded by destruction. This also applies after
+  quit closes public timer cancellation. Other owners' timers are unaffected
 
 ---
 
@@ -92,6 +95,11 @@ remaining connections closed.
 ---
 
 ## 7. Test Contracts
+
+- `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
+  advances the timer queue past the original drain deadline after destruction
+  on either side of quit and after immediate escalation. It checks that
+  only an unrelated control timer fires and both observers agree
 
 - `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
   observes immediate stop from the base and foreign threads, including a

@@ -145,6 +145,11 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   command. A new graceful observer then receives ServerDestroyed and a
   reentrant authentication request returns OwnerUnavailable. Callers
   must never access the server after destruction returns
+- server callbacks may request stop. They must not destroy the server
+  inline, including by dropping its last owner. A base-loop observer
+  that needs destruction schedules it on a later base-loop turn after
+  the callback stack has unwound. Do not wait on the base for a stop
+  result that requires base-loop progress
 - workers drop connection references outside the participant mutex before
   publishing their final acknowledgement. Context destruction can re-enter
   a live server's stop APIs
@@ -214,6 +219,14 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   request is marshaled to the base loop before deadline state is mutated and
   returns typed `PostResult` admission so QueueFull, Shutdown, and
   OwnerUnavailable remain distinguishable
+- destruction and the worker's weak lifetime snapshot share one admission
+  lock. If teardown wins, no mark is posted. A prior snapshot can still
+  produce an Accepted post, but it cannot authenticate after revocation.
+  Server-owned workers finish before the destructor returns. Unrelated
+  producers must be quiesced by the application before destruction
+- owner teardown retires the authentication driver and its continuation
+  even after quit seals public timer cancellation. A continuation must
+  validate the weak server token before touching any member
 - admission metric callbacks run on the base loop and their exceptions are
   logged and contained
 
@@ -287,14 +300,21 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   holds the owner before setup and between registration and publication,
   exercises stop re-entry before and after owner rollback, confirms final
   release on the worker, peer close and admission reuse, and checks
-  authentication on the next peer
+  authentication on the next peer. After admission only EOF or connection
+  reset confirms peer closure. A timeout observer can request stop and
+  defer destruction to a subsequent base-loop turn. Cover an extracted
+  deadline continuation behind an earlier timer that quits and destroys
+  the server in the same batch
 - `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
   verifies shared observations before and after join, including foreign
   observers, zero workers and a late first request after an immediate stop
 - `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
   destroys an active server with both worker queues full and verifies
   owner close, completion drain and worker join. It also covers a queued
-  establishment at destruction and zero-worker quit after destruction
+  establishment at destruction and zero-worker quit after destruction.
+  Race authentication submission with destruction, including both ordered
+  outcomes, and verify worker join and retirement without a late callback
+  or residual graceful-stop timer, including after base-loop quit
 - `tests/contract/tcp_server/test_tcp_server_saturated_removal.cpp`
   closes on base and worker loops while both base queues are full, then
   reuses the same admission slot before stop. It also checks owner release

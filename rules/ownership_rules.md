@@ -540,6 +540,9 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   expirations are values and own no connection, session, callback, or EventLoop
 - TcpServer owns its graceful-stop coordination state; returned shared futures
   observe the terminal result but do not own TcpServer
+- The base owner retires the graceful drain timer at completion, immediate
+  escalation or destruction. An outstanding future does not require the
+  timer callback to remain registered
 - An immediate stop retains a shareable completion through join. Observers
   joining before completion retain that result across later calls. An
   unobserved immediate result can be retired after join
@@ -553,6 +556,10 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   removal. Queued authentication carries a name and weak identity only.
   A worker connection's context must be releasable on that worker even if
   the base is inside an observer or still has an unprocessed mark
+- A server callback may request stop but must not release the last
+  TcpServer owner inline. Defer destruction until its base-loop callback
+  stack has unwound. The destructor joins the server's own workers.
+  Application-owned threads must stop using the server before teardown
 - Base connection-map ownership is released before BaseReleased is published;
   the worker owns Channel/callback cleanup until its generation-tagged ack
 - Each established server connection has one owner retirement entry. Normal
@@ -655,6 +662,9 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
 - DeadlineQueue entries own only key/generation/deadline metadata. TcpServer's
   connection map remains the sole target lookup, and authentication, removal,
   stop, or destroy cancels the corresponding token/driver
+- The server retires both authentication TimerIds on the base owner
+  even during loop shutdown. No queued continuation may touch the server
+  before checking its weak lifetime token
 - Expiry before connection publication uses the committed owner establishment
   and rollback records. The base never closes the provisional socket or
   releases the final owner reference directly. It drops temporary references

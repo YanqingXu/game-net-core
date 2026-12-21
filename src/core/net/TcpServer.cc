@@ -84,6 +84,14 @@ struct TcpServer::GracefulStopState {
         return completed;
     }
 
+    // Base-loop only. The timer owns a reference to this state and public
+    // cancellation may already be sealed when the server is destroyed.
+    void retireDrainTimer(EventLoop& base) {
+        if (timeoutTimer.valid()) {
+            detail::EventLoopLifecycleRegistry::retireTimer(base, timeoutTimer);
+        }
+    }
+
     std::promise<TcpServerStopResult> promise;
     TcpServerStopFuture future;
     mutable std::mutex mutex;
@@ -188,16 +196,22 @@ TcpServer::TcpServer(EventLoop* loop, const InetAddress& listenAddr, std::string
 
 TcpServer::~TcpServer() {
     loop_->assertInLoopThread();
-    startupPhase_.store(StartupPhase::Destroying, std::memory_order_release);
+    {
+        // Seal admission before any teardown callback. A worker may still
+        // be submitting a mark until the pool joins below.
+        std::lock_guard lock(stopLifecycleMutex_);
+        startupPhase_.store(StartupPhase::Destroying, std::memory_order_release);
+        lifetimeToken_.reset();
+    }
     const auto gracefulState = gracefulStopStateSnapshot();
-    if (gracefulState && !gracefulState->isCompleted()) {
+    if (gracefulState) {
+        gracefulState->retireDrainTimer(*loop_);
         gracefulState->complete(TcpServerStopResult{
             .outcome = TcpServerStopOutcome::ServerDestroyed,
             .initialConnectionCount = gracefulState->initialConnectionCount,
             .forcedConnectionCount = connections_.size(),
         });
     }
-    lifetimeToken_.reset();
     if (acceptor_->listening()) {
         acceptor_->stop();
     }
@@ -313,18 +327,29 @@ void TcpServer::setAdmissionMetricCallback(
 
 PostResult TcpServer::tryMarkConnectionAuthenticated(
     const TcpConnectionPtr& connection) noexcept {
-    if (!connection ||
-        startupPhase_.load(std::memory_order_acquire) == StartupPhase::Destroying) {
+    if (!connection) {
         return PostResult::OwnerUnavailable;
     }
 
     const std::weak_ptr<TcpConnection> identity = connection;
     if (loop_->isInLoopThread()) {
+        if (!lifetimeToken_) {
+            return PostResult::OwnerUnavailable;
+        }
         markConnectionAuthenticatedInLoop(connection->name(), identity);
         return PostResult::Accepted;
     }
+    std::weak_ptr<void> lifetime;
+    {
+        // Copy the weak token while revocation is excluded. Never hold
+        // this lock across executor admission or an observer callback.
+        std::lock_guard lock(stopLifecycleMutex_);
+        if (!lifetimeToken_) {
+            return PostResult::OwnerUnavailable;
+        }
+        lifetime = lifetimeToken_;
+    }
     try {
-        std::weak_ptr<void> lifetime = lifetimeToken_;
         return loop_->executor().post(
             [this, lifetime, identity, name = connection->name()] {
                 if (lifetime.lock()) {
@@ -846,6 +871,7 @@ void TcpServer::requestAggregateForceInLoop(
         return;
     }
     aggregate->forceStarted = true;
+    aggregate->gracefulState->retireDrainTimer(*loop_);
     aggregate->gracefulState->forceStarted = true;
     aggregate->gracefulState->forcedConnectionCount = connections_.size();
 
@@ -1172,10 +1198,7 @@ void TcpServer::finishAggregateStopInLoop() {
     aggregate->joined = true;
 
     const auto& state = aggregate->gracefulState;
-    if (state->timeoutTimer.valid()) {
-        loop_->cancel(state->timeoutTimer);
-        state->timeoutTimer = {};
-    }
+    state->retireDrainTimer(*loop_);
 
     clearConnectionAdmission();
     threadPool_->stop();
@@ -1276,12 +1299,6 @@ void TcpServer::forceGracefulStopInLoop(
     if (state->isCompleted() || state->forceStarted) {
         return;
     }
-    state->forceStarted = true;
-    if (state->timeoutTimer.valid()) {
-        loop_->cancel(state->timeoutTimer);
-        state->timeoutTimer = {};
-    }
-    state->forcedConnectionCount = connections_.size();
     requestAggregateForceInLoop(outcome);
 }
 
@@ -1517,8 +1534,8 @@ void TcpServer::driveAuthenticationDeadlines() {
     authenticationDeadlineContinuation_ = loop_->runAfter(
         EventLoop::TimerDuration::zero(),
         [this, lifetime] {
-            authenticationDeadlineContinuation_ = {};
             if (lifetime.lock()) {
+                authenticationDeadlineContinuation_ = {};
                 driveAuthenticationDeadlines();
             }
         });
@@ -1580,14 +1597,10 @@ void TcpServer::releaseConnectionAdmission(
 
 void TcpServer::clearConnectionAdmission() {
     loop_->assertInLoopThread();
-    if (authenticationDeadlineDriver_.valid()) {
-        loop_->cancel(authenticationDeadlineDriver_);
-        authenticationDeadlineDriver_ = {};
-    }
-    if (authenticationDeadlineContinuation_.valid()) {
-        loop_->cancel(authenticationDeadlineContinuation_);
-        authenticationDeadlineContinuation_ = {};
-    }
+    // Public cancellation can already be sealed. Retire even timers that
+    // TimerQueue extracted into the currently dispatching batch.
+    detail::EventLoopLifecycleRegistry::retireTimer(*loop_, authenticationDeadlineDriver_);
+    detail::EventLoopLifecycleRegistry::retireTimer(*loop_, authenticationDeadlineContinuation_);
     if (authenticationDeadlineQueue_) {
         authenticationDeadlineQueue_->clear();
         authenticationDeadlineQueue_.reset();

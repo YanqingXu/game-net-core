@@ -148,6 +148,9 @@ public:
     // Connection, message, water-mark, write,
     // close-info and admission callbacks run on their documented owner loops,
     // may re-enter lifecycle APIs, and follow the installed exception policy.
+    // Callbacks may request stop but must not destroy this server inline.
+    // Defer final release to a later base-loop turn. The destructor joins
+    // server workers. Quiesce external callers before starting destruction.
     ~TcpServer();
 
     // All setters are base-loop-only setup operations and throw
@@ -180,6 +183,8 @@ public:
     // committed; authentication and deadline races resolve in base-loop order.
     // The request does not retain a connection past its owner's retirement.
     // A null connection or teardown re-entry returns OwnerUnavailable.
+    // A worker that already acquired a weak lifetime snapshot may still
+    // post successfully. Such a request does nothing after revocation.
     PostResult tryMarkConnectionAuthenticated(
         const TcpConnectionPtr& connection) noexcept;
     TcpServerAdmissionStats admissionStats() const noexcept;
@@ -202,6 +207,8 @@ public:
     // During an immediate stop this observes ForcedByImmediateStop. A first
     // observation after that stop has finished reports AlreadyStopped.
     // A new observer re-entering during destruction sees ServerDestroyed.
+    // Completion, immediate escalation and destruction retire the drain
+    // timer on the base loop, even after quit seals public cancellation.
     TcpServerStopFuture stopGracefully(TcpServerStopOptions options = {});
 
 private:
@@ -317,6 +324,7 @@ private:
     std::atomic<std::uint64_t> authenticationTimeouts_{0};
     std::atomic<std::uint64_t> activeAdmissionConnections_{0};
     std::shared_ptr<void> lifetimeToken_{std::make_shared<int>(0)};
+    // Also serializes worker lifetime snapshots with base-loop revocation.
     mutable std::mutex stopLifecycleMutex_;
     std::shared_ptr<EventLoopLifecycleSource> stopLifecycleSource_;
     std::atomic<bool> immediateStopRequested_{false};

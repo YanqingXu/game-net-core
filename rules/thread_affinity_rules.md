@@ -815,6 +815,9 @@ No other direct mutation path is allowed for core loop state.
   the authentication DeadlineQueue/driver belong to the server base EventLoop
 - Worker-loop authentication completion is a request marshaled through the
   base-loop executor; base-loop execution order resolves deadline races
+- Copy the weak server token under the same lock that seals authentication
+  admission and revokes that token on the base. Drop the lock before
+  posting, dispatching observers, retiring connections or joining workers
 - The base records a pre-publication expiry before invoking the timeout
   metric. The connection owner alone changes transport state. Publication
   and cancellation serialize without holding a lock across a user callback

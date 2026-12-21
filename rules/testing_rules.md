@@ -722,6 +722,16 @@ For lifecycle-sensitive modules, tests should include:
 - re-enter stop from initialization and admission observers, pause a worker
   just before publication, and destroy a server ahead of a queued mark.
   Verify stop result isolation, no late publication and owner final release
+- cover worker authentication before, during and after base-loop revocation.
+  Keep the concurrent case free of a submission-complete wait. Verify
+  deferred destruction from a timeout observer. Require initial admission
+  before checking EOF or connection reset, and reject unrelated read errors
+- coalesce two authentication expirations with a one-entry advance budget.
+  Extract the continuation alongside an earlier quit-and-destroy timer and
+  check the batch size, single timeout notification and lifecycle cleanup
+- after destroying a draining server before or after quit, or escalating
+  to immediate stop, advance the base timer queue beyond the drain deadline.
+  Count actual dispatches and verify that an unrelated timer still fires
 - AcceptEx and ConnectEx immediate-quit tests must first prove a real successful
   pending submission, then prove cancellation creates exactly one obligation;
   synchronous non-pending failures must create none
