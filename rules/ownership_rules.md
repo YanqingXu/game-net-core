@@ -540,13 +540,36 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   expirations are values and own no connection, session, callback, or EventLoop
 - TcpServer owns its graceful-stop coordination state; returned shared futures
   observe the terminal result but do not own TcpServer
+- The base owner retires the graceful drain timer at completion, immediate
+  escalation or destruction. An outstanding future does not require the
+  timer callback to remain registered
+- An immediate stop retains a shareable completion through join. Observers
+  joining before completion retain that result across later calls. An
+  unobserved immediate result can be retired after join
 - TcpServer owns base stop-generation bookkeeping and one aggregate participant
   record per worker; each worker loop owns execution of its aggregate lifecycle
   node
+- In zero-worker mode the base registry retains the participant callback
+  independently of the server's participant list. Failed startup must detach
+  that node before dropping the list and keep the server stop source usable
+- Base-local admission temporaries expire before observers can re-enter
+  removal. Queued authentication carries a name and weak identity only.
+  A worker connection's context must be releasable on that worker even if
+  the base is inside an observer or still has an unprocessed mark
+- A server callback may request stop but must not release the last
+  TcpServer owner inline. Defer destruction until its base-loop callback
+  stack has unwound. The destructor joins the server's own workers.
+  Application-owned threads must stop using the server before teardown
 - Base connection-map ownership is released before BaseReleased is published;
   the worker owns Channel/callback cleanup until its generation-tagged ack
-- EventLoopThreadPool/thread objects remain owned until all worker acks have
-  converged and join completes
+- Each established server connection has one owner retirement entry. Normal
+  close transfers the entry to the base for identity-checked bookkeeping and
+  back to the owner for release. Stop and destruction may take over that
+  obligation. A connection close callback must not own or borrow TcpServer
+- Explicit stop owns the pool through all worker acks and join. Destruction
+  supersedes a pending stop, releases base records and commits retirement
+  before worker quit. Worker cleanup and pending cancellations must drain
+  before the destructor returns from join
 - EventLoopThreadPool owns only per-worker selection metadata and numeric
   connection-load observations. TcpServer retains connection/map ownership,
   and each connection's EventLoop assignment remains fixed until release
@@ -613,6 +636,9 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   replacement Channel is established clears provisional `connection_` and
   request ownership, forgets the IOCP numeric association, and closes the fd
   before Connector settles the failed callback generation
+- TcpClient holds a closing connection until owner removal. Only its matching
+  request may be retired there. A different admitted id belongs to the
+  replacement, whether queued or already waiting on the owner
 - A copied TcpClientControl owns only shared mailbox storage and a non-owning
   EventLoop lifecycle capability. It never owns TcpClient, Connector, a
   TcpConnection, or EventLoop
@@ -636,6 +662,13 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
 - DeadlineQueue entries own only key/generation/deadline metadata. TcpServer's
   connection map remains the sole target lookup, and authentication, removal,
   stop, or destroy cancels the corresponding token/driver
+- The server retires both authentication TimerIds on the base owner
+  even during loop shutdown. No queued continuation may touch the server
+  before checking its weak lifetime token
+- Expiry before connection publication uses the committed owner establishment
+  and rollback records. The base never closes the provisional socket or
+  releases the final owner reference directly. It drops temporary references
+  before metric re-entry and before unlocking an acknowledged rollback
 - Rejected accepted sockets remain owned by TcpServer's local Socket guard and
   are closed exactly once before the callback returns
 - Provisional accepted connections rejected after fd transfer are not released
@@ -656,6 +689,10 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
 - a reservation owns only an exact byte-accounting obligation. Later-scope
   rejection rolls back earlier scopes synchronously; accepted bytes release
   once after write completion or terminal discard
+- on forced close each executor closure still holding output returns only its
+  own bytes across all reserved scopes. After transfer, the owner releases
+  progress and the remaining buffered suffix separately. Terminal cleanup
+  leaves queued closures' reservations intact even if disconnect runs first
 
 ## 10. Cross-Layer Rule
 - Lower reactor layers do not own higher business objects
@@ -821,8 +858,9 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   through explicit unregister or revocable observation
 - Releasing a lifecycle callback target immediately after detach request while
   a committed notification/callback frame still owns that generation
-- Letting TcpServer join a worker before its BaseReleased/worker-ack generation
-  has converged
+- Letting an explicit TcpServer stop join a worker before its
+  BaseReleased/worker-ack generation has converged, or destroying a server
+  without transferring remaining cleanup to the connection owners
 
 ## 14. Fault and Endurance Evidence
 - each fault cycle owns and closes every raw client socket it creates

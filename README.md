@@ -58,7 +58,7 @@ cmake --build out/build/windows --config Release --parallel 2
 ctest --test-dir out/build/windows -C Release --output-on-failure --no-tests=error
 ```
 
-Tests and examples are built by default. The default CTest inventory is 133;
+Tests and examples are built by default. The default CTest inventory is 141;
 TLS, WebSocket, UDP, KCP, experimental io_uring, fuzz and benchmark tooling are
 opt-in. Core-only builds do not require OpenSSL.
 
@@ -229,11 +229,11 @@ Native test inventories depend on the selected build:
 
 | Configuration / gate | Tests |
 | --- | ---: |
-| Default | 133 |
-| UDP + KCP | 143 |
-| UDP + KCP + TLS + WS/WSS | 153 |
+| Default | 141 |
+| UDP + KCP | 151 |
+| UDP + KCP + TLS + WS/WSS | 161 |
 | Focused UDP/KCP sanitizer lane | 10 |
-| Full Clang 18 TSan UDP/KCP gate | 143, plus allocator atomic/race controls |
+| Full Clang 18 TSan UDP/KCP gate | 151, plus allocator atomic/race controls |
 
 C4 runs outside CTest: six native capacity/family profiles in each of the five
 KCP platform/sanitizer lanes and the full Clang TSan job. Its evidence reader has

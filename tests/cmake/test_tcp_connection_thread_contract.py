@@ -97,15 +97,40 @@ def main() -> None:
             f"{signature} must assert its owner-loop-only contract",
         )
 
-    force_close_all = function_body(
+    retire = function_body(
         server_source_text,
-        "bool TcpServer::forceCloseAllConnections()",
+        "void TcpServer::retireConnectionsInLoop()",
         server_source,
     )
-    run_in_loop = "connectionLoop->runInLoop([connection]"
-    require(run_in_loop in force_close_all, "TcpServer teardown must marshal to each connection loop")
-    callback_position = force_close_all.find("connection->setCloseCallback", force_close_all.find(run_in_loop))
-    require(callback_position >= 0, "TcpServer must replace the close callback inside the connection-loop task")
+    owner_retire = function_body(
+        server_source_text,
+        "void TcpServer::WorkerStopParticipant::retireOnOwner()",
+        server_source,
+    )
+    destructor = function_body(server_source_text, "TcpServer::~TcpServer()", server_source)
+    require(
+        0 <= destructor.find("lifetimeToken_.reset()")
+        < destructor.find("retireConnectionsInLoop()")
+        < destructor.find("threadPool_->stop()"),
+        "revoke server access and commit owner retirement before sealing worker admission",
+    )
+    require(
+        0 <= retire.find("connections_.clear()")
+        < retire.find("participant->command = WorkerStopParticipant::Command::Retire")
+        < retire.find("participant->source.signal()"),
+        "worker retirement must follow base release through a lifecycle source",
+    )
+    require(
+        "participant->loop == loop_" in retire and "participant->retireOnOwner()" in retire
+        and "loop->assertInLoopThread();" in owner_retire
+        and "connection->forceClose();" in owner_retire,
+        "only the connection owner may execute retirement",
+    )
+    for call in ("runInLoop(", "queueInLoop(", "executor().post(", ".wait("):
+        require(
+            call not in destructor + retire + owner_retire,
+            f"destruction must not depend on ordinary queue capacity or wait for a callback via {call}",
+        )
 
     require(
         "connection->connected()" in contract_text and "connection->disconnected()" in contract_text,

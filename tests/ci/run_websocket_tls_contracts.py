@@ -15,7 +15,7 @@ CONTRACTS=WS|TLS|WSS
 
 def verify_inventory(document):
     tests=document.get('tests',[]);names=[t['name'] for t in tests]
-    if len(names)!=143 or len(set(names))!=143:raise ValueError('WSS inventory must be exactly 143')
+    if len(names)!=151 or len(set(names))!=151:raise ValueError('WSS inventory must be exactly 151')
     selected=set()
     for t in tests:
         props={p['name']:p['value'] for p in t.get('properties',[])}

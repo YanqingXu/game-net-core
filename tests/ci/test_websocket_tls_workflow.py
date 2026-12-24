@@ -44,7 +44,7 @@ def diagnostic_guards():
         bad=copy.deepcopy(clients);bad[3]=copy.deepcopy(bad[1]);rejects(verify,(bad,servers))
 def main():
     diagnostic_guards()
-    names=[*[f'baseline.{i}' for i in range(143-len(CONTRACTS))],*sorted(CONTRACTS)]
+    names=[*[f'baseline.{i}' for i in range(151-len(CONTRACTS))],*sorted(CONTRACTS)]
     inventory={'tests':[{'name':n,'properties':[]} for n in names]};verify_inventory(inventory)
     bad=copy.deepcopy(inventory);bad['tests'].pop();rejects(verify_inventory,bad)
     bad=copy.deepcopy(inventory);bad['tests'][-1]['properties']=[{'name':'DISABLED','value':True}];rejects(verify_inventory,bad)

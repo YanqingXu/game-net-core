@@ -115,7 +115,7 @@ The protocol handling follows OpenSSL's [bounded BIO pair](https://docs.openssl.
 
 ## Verification
 
-Default CI remains 133 tests. TLS-enabled Release has 138; the optional workflow
+Default CI remains 141 tests. TLS-enabled Release has 146; the optional workflow
 also executes exactly five real-OpenSSL TLS/RPC-TLS tests under Linux ASan/UBSan, Linux
 TSan and Windows ASan. No fallback or skipped TLS test counts as evidence.
 Fixtures generate an ephemeral CA and SAN certificates, including expired and

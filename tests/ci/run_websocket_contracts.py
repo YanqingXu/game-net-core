@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 CONTRACTS = {'unit.websocket.test_websocket_codec','contract.websocket.test_websocket_session','integration.websocket.test_websocket_tcp'}
 def verify_inventory(document: dict) -> set[str]:
     tests=document.get('tests',[]);names=[t['name'] for t in tests]
-    if len(names)!=136 or len(set(names))!=136: raise ValueError('WS inventory must be exactly 136 tests')
+    if len(names)!=144 or len(set(names))!=144: raise ValueError('WS inventory must be exactly 144 tests')
     selected=set()
     for t in tests:
         properties={p['name']:p['value'] for p in t.get('properties',[])}

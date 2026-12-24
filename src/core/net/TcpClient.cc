@@ -201,16 +201,12 @@ PostResult TcpClient::tryConnect() noexcept {
             const std::uint64_t activeRequest =
                 activeConnectRequestId_.load(std::memory_order_acquire);
             if (activeRequest != 0) {
-                bool endedLifecycleAwaitingRemoval = false;
-                {
-                    std::lock_guard connectionLock(mutex_);
-                    endedLifecycleAwaitingRemoval =
-                        connection_ &&
-                        connection_->disconnected() &&
-                        connectionRequestId_ == activeRequest &&
-                        pendingReconnectRequestId_ == 0;
-                }
-                if (!endedLifecycleAwaitingRemoval) {
+                std::lock_guard connectionLock(mutex_);
+                // A different id already owns the replacement. For the
+                // current id, close intent distinguishes a closing connection
+                // from a provisional handoff, even before owner dispatch.
+                if (!connection_ || connectionRequestId_ != activeRequest ||
+                    !connection_->closeInfo()) {
                     return PostResult::Accepted;
                 }
             }
@@ -543,17 +539,15 @@ void TcpClient::connectInLoop(
     {
         std::lock_guard lock(mutex_);
         if (connection_) {
-            if (connection_->connected()) {
+            if (connection_->connected() && !connection_->closeInfo()) {
                 // A queued disconnect that never became the latest operation
                 // left the current connection active. Rebind that live
                 // lifecycle to the latest explicit connect request.
                 connectionRequestId_ = requestId;
                 pendingReconnectRequestId_ = 0;
             } else {
-                // Disconnect has already entered its owner-loop state
-                // transition. Preserve this explicit request separately from
-                // automatic retry policy until the old close callback removes
-                // the connection.
+                // Direct shutdown can be published ahead of the owner state
+                // transition. Keep the replacement separate from the old id.
                 pendingReconnectRequestId_ = requestId;
             }
             return;
@@ -809,15 +803,27 @@ void TcpClient::newConnection(SocketFd sockfd) {
 void TcpClient::removeConnection(const TcpConnectionPtr& conn) {
     loop_->assertInLoopThread();
 
-    std::uint64_t requestId = 0;
-    std::uint64_t pendingReconnectRequestId = 0;
+    std::uint64_t restartRequestId = 0;
     {
-        std::lock_guard lock(mutex_);
+        // Match tryConnect's lock order. Never expose an empty connection
+        // slot with an old id that is about to be retired: a producer would
+        // coalesce its new request into a nonexistent attempt.
+        std::lock_guard admissionLock(admissionMutex_);
+        std::lock_guard connectionLock(mutex_);
         assert(connection_ == conn);
+        if (connect_ && pendingReconnectRequestId_ != 0) {
+            restartRequestId = pendingReconnectRequestId_;
+        } else if (connect_ && retry_.load(std::memory_order_relaxed)) {
+            restartRequestId = connectionRequestId_;
+        } else {
+            // A producer may have published the replacement before its
+            // owner functor ran. Only retire the departing connection's id.
+            auto oldRequest = connectionRequestId_;
+            activeConnectRequestId_.compare_exchange_strong(
+                oldRequest, 0, std::memory_order_acq_rel, std::memory_order_acquire);
+        }
         connection_.reset();
-        requestId = connectionRequestId_;
         connectionRequestId_ = 0;
-        pendingReconnectRequestId = pendingReconnectRequestId_;
         pendingReconnectRequestId_ = 0;
     }
 
@@ -828,31 +834,10 @@ void TcpClient::removeConnection(const TcpConnectionPtr& conn) {
     // callback frame retains the TcpConnection.
     conn->connectDestroyed();
 
-    if (pendingReconnectRequestId != 0 &&
-        activeConnectRequestId_.load(std::memory_order_relaxed) ==
-            pendingReconnectRequestId &&
-        connect_) {
-        connectorRequestId_ = pendingReconnectRequestId;
+    if (restartRequestId != 0 &&
+        activeConnectRequestId_.load(std::memory_order_acquire) == restartRequestId) {
+        connectorRequestId_ = restartRequestId;
         connector_->restart();
-        return;
-    }
-
-    if (requestId != 0 &&
-        activeConnectRequestId_.load(std::memory_order_relaxed) == requestId &&
-        retry_.load(std::memory_order_relaxed) && connect_) {
-        connectorRequestId_ = requestId;
-        connector_->restart();
-        return;
-    }
-
-    {
-        std::lock_guard lock(admissionMutex_);
-        std::uint64_t activeRequest = requestId;
-        activeConnectRequestId_.compare_exchange_strong(
-            activeRequest,
-            0,
-            std::memory_order_acq_rel,
-            std::memory_order_acquire);
     }
 }
 

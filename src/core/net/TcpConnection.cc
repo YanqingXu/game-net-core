@@ -44,6 +44,9 @@ constexpr std::uint64_t kCloseReasonMask =
 std::atomic<bool> failNextConstructionBeforeSocketClaim{false};
 std::atomic<bool> constructionFailureWasConsumed{false};
 std::atomic<bool> constructionFailureObservedSocketOwner{false};
+#ifdef GAMENET_INTERNAL_TEST_HOOKS
+thread_local std::function<void(TcpConnection&)> beforePublication;
+#endif
 
 std::uint64_t packCloseInfo(
     TcpConnectionCloseReason reason,
@@ -81,6 +84,13 @@ void removeChannelRegistrationInLoop(
 }  // namespace
 
 namespace detail {
+
+#ifdef GAMENET_INTERNAL_TEST_HOOKS
+void TcpConnectionConstructionHarness::beforeNextPublication(
+    std::function<void(TcpConnection&)> callback) {
+    beforePublication = std::move(callback);
+}
+#endif
 
 void injectNextTcpConnectionConstructionFailureForTesting() noexcept {
     constructionFailureObservedSocketOwner.store(
@@ -300,19 +310,11 @@ TcpSendResult TcpConnection::trySend(const void* data, std::size_t len) {
     try {
         queued = loop_->executor().post(
             [self, payload = std::move(payload)]() mutable {
-                const auto state =
-                    self->state_.load(std::memory_order_relaxed);
-                if (state == kConnected || state == kDisconnecting) {
 #ifdef _WIN32
-                    self->sendReservedInLoop(std::move(payload));
+                self->sendReservedInLoop(std::move(payload));
 #else
-                    self->sendReservedInLoop(
-                        payload.data(),
-                        payload.size());
+                self->sendReservedInLoop(payload.data(), payload.size());
 #endif
-                } else {
-                    self->releaseOutputBytes(payload.size());
-                }
             });
     } catch (...) {
         releaseOutputBytes(len);
@@ -548,16 +550,48 @@ void TcpConnection::setCallbackExceptionHandler(
     callbackExceptionHandler_ = std::move(cb);
 }
 
+bool TcpConnection::cancelPendingEstablishment() {
+    std::lock_guard lock(lifecycleSourceMutex_);
+    if (state_.load(std::memory_order_acquire) != kConnecting) {
+        return false;
+    }
+    establishmentCancelled_ = true;
+    return true;
+}
+
 void TcpConnection::connectEstablished() {
+    (void)tryEstablishInLoop();
+}
+
+bool TcpConnection::tryEstablishInLoop() {
     loop_->assertInLoopThread();
     if (state_.load(std::memory_order_relaxed) != kConnecting || channelRemoved_) {
-        return;
+        return false;
+    }
+    {
+        std::lock_guard lock(lifecycleSourceMutex_);
+        if (establishmentCancelled_) {
+            return false;
+        }
     }
     channel_->tie(shared_from_this());
     channel_->enableReading();
     channelAdded_ = true;
     EventLoopLifecycleSource attachedSource;
     bool lifecycleAttached = false;
+    bool cancelled = false;
+    auto rollbackRegistration = [&] {
+        if (lifecycleAttached) {
+            detail::EventLoopLifecycleRegistry::detach(*loop_, attachedSource);
+        }
+        removeChannelRegistrationInLoop(
+            loop_, channel_.get(), channelAdded_, channelRemoved_);
+        channelAdded_ = false;
+        socket_->close();
+        closePhase_.store(
+            TcpConnectionClosePhase::Closed,
+            std::memory_order_release);
+    };
     try {
         const auto weakSelf = weak_from_this();
         attachedSource = detail::EventLoopLifecycleRegistry::attach(
@@ -570,27 +604,27 @@ void TcpConnection::connectEstablished() {
         lifecycleAttached = true;
         auto sharedSource =
             std::make_shared<EventLoopLifecycleSource>(attachedSource);
-        std::lock_guard lock(lifecycleSourceMutex_);
-        lifecycleSource_ = std::move(sharedSource);
-    } catch (...) {
-        if (lifecycleAttached) {
-            detail::EventLoopLifecycleRegistry::detach(
-                *loop_,
-                attachedSource);
+#ifdef GAMENET_INTERNAL_TEST_HOOKS
+        if (beforePublication) {
+            std::exchange(beforePublication, {})(*this);
         }
-        removeChannelRegistrationInLoop(
-            loop_,
-            channel_.get(),
-            channelAdded_,
-            channelRemoved_);
-        channelAdded_ = false;
-        socket_->close();
-        closePhase_.store(
-            TcpConnectionClosePhase::Closed,
-            std::memory_order_release);
+#endif
+        // Recheck after fallible setup. Expiry either suppresses publication
+        // or finds a connected target with an attached close signal.
+        std::lock_guard lock(lifecycleSourceMutex_);
+        cancelled = establishmentCancelled_;
+        if (!cancelled) {
+            lifecycleSource_ = std::move(sharedSource);
+            setState(kConnected);
+        }
+    } catch (...) {
+        rollbackRegistration();
         throw;
     }
-    setState(kConnected);
+    if (cancelled) {
+        rollbackRegistration();
+        return false;
+    }
     backpressure_->configure(
         backpressureOptions_.highWaterMarkBytes,
         backpressureOptions_.lowWaterMarkBytes,
@@ -605,7 +639,7 @@ void TcpConnection::connectEstablished() {
             iocpTransport_->startRead(remainingInputCapacity());
         if (submitError != 0) {
             handleError(submitError);
-            return;
+            return true;  // already published, normal close owns removal
         }
     }
 #endif
@@ -623,6 +657,7 @@ void TcpConnection::connectEstablished() {
             handleClose();
         }
     }
+    return true;
 }
 
 void TcpConnection::connectDestroyed() {
@@ -725,6 +760,15 @@ void TcpConnection::handleRead(gamenet::base::Timestamp receiveTime) {
     handleError(savedErrno);
 }
 
+bool TcpConnection::canWriteInLoop() const noexcept {
+    // Both graceful drain and terminal IOCP drain use kDisconnecting.
+    // A foreign force request can also precede its owner lifecycle visit.
+    const auto state = state_.load(std::memory_order_relaxed);
+    return (state == kConnected || state == kDisconnecting) &&
+        closePhase_.load(std::memory_order_relaxed) == TcpConnectionClosePhase::Open &&
+        !forceCloseRequested_.load(std::memory_order_acquire);
+}
+
 void TcpConnection::handleWrite() {
     loop_->assertInLoopThread();
     if (!channel_->isWriting()) {
@@ -733,8 +777,12 @@ void TcpConnection::handleWrite() {
 
     int savedErrno = 0;
 #ifdef _WIN32
+    // Consume an existing completion even if a producer has requested close.
     const ssize_t n = iocpTransport_->completeWrite(&savedErrno);
 #else
+    if (!canWriteInLoop()) {
+        return;
+    }
     const ssize_t n = outputBuffer_.writeFd(channel_->fd(), &savedErrno);
 #endif
     if (n > 0) {
@@ -745,11 +793,8 @@ void TcpConnection::handleWrite() {
         releaseOutputBytes(written);
         applyBackpressureInLoop();
 #ifdef _WIN32
-        if (state_.load(std::memory_order_relaxed) == kDisconnected) {
-            return;
-        }
-        if (forceClosePending_) {
-            handleClose();
+        // Read resume may have re-entered close while processing this chunk.
+        if (!canWriteInLoop()) {
             return;
         }
 #endif
@@ -897,21 +942,20 @@ void TcpConnection::finishClose() {
                 std::current_exception());
         }
     }
-    bool closeCallbackFailed = false;
     if (closeCallback_) {
         try {
             closeCallback_(self);
         } catch (...) {
-            closeCallbackFailed = true;
             reportCallbackException(
                 TcpConnectionCallbackSource::Close,
                 std::current_exception());
         }
     }
+    // Channel revocation precedes socket close. The independent lifecycle
+    // slot survives through completion drain and terminal callbacks, even
+    // when an observer throws or already detached it via connectDestroyed.
+    detachLifecycleNode();
     forceCloseGuard_.reset();
-    if (closeCallbackFailed && !channelRemoved_) {
-        connectDestroyed();
-    }
 }
 
 void TcpConnection::handleError(int savedErrno) {
@@ -936,7 +980,7 @@ void TcpConnection::handleError(int savedErrno) {
 void TcpConnection::sendReservedInLoop(std::string payload) {
     loop_->assertInLoopThread();
     const std::size_t len = payload.size();
-    if (state_.load(std::memory_order_relaxed) == kDisconnected) {
+    if (!canWriteInLoop()) {
         releaseOutputBytes(len);
         return;
     }
@@ -950,6 +994,11 @@ void TcpConnection::sendReservedInLoop(std::string payload) {
     }
     const std::size_t newLen = iocpTransport_->bufferedWriteBytes();
     applyBackpressureInLoop();
+    // The segment now owns the reservation. Only progress or terminal
+    // discard may release it, including when backpressure re-entered close.
+    if (!canWriteInLoop()) {
+        return;
+    }
     if (!iocpTransport_->writePending()) {
         const int submitError =
             iocpTransport_->startWrite();
@@ -968,7 +1017,7 @@ void TcpConnection::sendReservedInLoop(
     const char* data,
     std::size_t len) {
     loop_->assertInLoopThread();
-    if (state_.load(std::memory_order_relaxed) == kDisconnected) {
+    if (!canWriteInLoop()) {
         releaseOutputBytes(len);
         return;
     }

@@ -36,8 +36,8 @@ State evidence retains 40 original transition/fixed seeds, evolved corpus,
 command, binary hash, empty crash evidence, source/run identity and file hashes.
 A separate readback step rejects missing/changed inputs, command/count/seed drift,
 dirty hosted checkout and sanitizer diagnostics. Nested state manifests are also
-included in the parent artifact hash list. Default 133, WS-only 136, TLS-only
-138 and combined 143 registered test counts remain unchanged.
+included in the parent artifact hash list. Default 141, WS-only 144, TLS-only
+146 and combined 151 registered test counts remain unchanged.
 
 `GameNet::websocket` is a provisional, default-off component. Enable
 `GAMENET_ENABLE_WEBSOCKET=ON`, install, then request it explicitly:
@@ -139,8 +139,8 @@ and timer cancellation precede one terminal callback; repeated down/close is saf
 
 ## Validation
 
-Default Core CI remains 133 tests and TLS-only builds remain 138. A standalone
-WebSocket-enabled build has 136 tests. The optional workflow executes full
+Default Core CI remains 141 tests and TLS-only builds remain 146. A standalone
+WebSocket-enabled build has 144 tests. The optional workflow executes full
 Windows/Linux Release, three selected tests under Linux ASan/UBSan, Linux TSan
 and Windows ASan, and a dedicated 20,000-unit Clang ASan/UBSan protocol fuzz lane.
 All five non-fuzz lanes run an independent pinned `websockets==15.0.1` client

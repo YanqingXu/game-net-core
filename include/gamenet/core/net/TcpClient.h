@@ -45,8 +45,10 @@ public:
     // Destruction is owner-loop-only.
     ~TcpClient();
 
-    // Repeated calls for the same pending or active connection lifecycle are
-    // coalesced before work is marshaled to the owner loop. The void lifecycle
+    // Pending attempts and usable connections coalesce repeated calls. After
+    // direct connection shutdown or force-close, an accepted connect requests
+    // one replacement after removal, even without retry. A later accepted
+    // stop or disconnect cancels that request. The void lifecycle
     // methods are compatibility wrappers that intentionally discard the typed
     // PostResult returned by their try* counterparts.
     PostResult tryConnect() noexcept;

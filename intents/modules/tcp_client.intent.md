@@ -43,8 +43,8 @@ all while preserving the same owner-loop discipline as the server side.
 - connection state mutation happens on the owner loop thread only
 - at most one active Connector attempt or one established TcpConnection
   exists at any time
-- repeated `connect()` submissions for one pending or active connection
-  lifecycle are coalesced before owner-loop dispatch
+- repeated `connect()` submissions for a pending attempt, provisional handoff,
+  usable connection or already requested replacement coalesce before dispatch
 - each accepted cross-thread connect / disconnect / stop request carries a
   monotonically increasing facade generation; only the latest generation may
   mutate Connector or TcpConnection intent on the owner loop
@@ -52,6 +52,14 @@ all while preserving the same owner-loop discipline as the server side.
   connection out of `kConnected` is retained as a pending reconnect request;
   it is distinct from automatic retry policy and starts after the old
   connection's owner-loop removal even when retry is disabled
+- directly calling `TcpConnection::shutdown()` or `forceClose()` also ends
+  reuse of the current request. Its published close intent is observable even
+  before the owner changes the public connection state. The first accepted
+  replacement gets a fresh request id. Further connects share that request
+- removal retires the old connection and its request together under admission
+  synchronization. A queued replacement survives removal before dispatch.
+  A later accepted stop or disconnect supersedes it. Rejection changes neither
+  the pending request nor the published generation
 - Connector Channel and TcpConnection Channel are removed before
   effective destruction
 - reconnect policy is explicit and configurable, never silently hardcoded
@@ -202,6 +210,10 @@ runtime retry enable/disable remains marshaled through the facade.
 ---
 
 ## 10. Test Contracts
+- `tests/contract/tcp_client/test_tcp_client_reconnect_during_close.cpp`
+  holds peer EOF while testing direct and facade close, owner and non-owner
+  requests, coalescing, queue rejection, explicit cancellation and replacement
+  without automatic retry
 - connect to a listening server establishes TcpConnection on owner loop thread
 - `tests/contract/tcp_client/test_tcp_client_contract.cpp` injects
   TcpConnection construction failure before socket claim and proves sole-owner

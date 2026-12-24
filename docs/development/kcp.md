@@ -51,7 +51,7 @@ diagnostic. Missing records, restarts, shortened duration, altered limits,
 duplicates, nonzero exit/residue and tampering fail independent readback.
 Failed/interrupted runs retain checkpoints and are never promoted to success.
 
-The existing five KCP lanes, full 143-test Clang 18 TSan gate and allocator
+The existing five KCP lanes, full 151-test Clang 18 TSan gate and allocator
 controls remain intact; C4 smoke is an additional step. Existing upstream
 interoperability, 20k protocol/session fuzz and installed consumers remain
 required. C4 evidence is developmental: it does not establish production
@@ -84,8 +84,8 @@ count. Use the default CTest command for the short sanitizer run.
 
 Evidence schemas gamenet.kcp_contracts.v3 and gamenet.clang_tsan_gate.v3 require
 the actual two-family C3 summaries and reject absent/partial records. Current
-enabled inventory is 143; focused UDP/KCP sanitizer inventory is ten; default is
-133. The gate verifies C3 is TSan-instrumented as well as the allocation-fault
+enabled inventory is 151; focused UDP/KCP sanitizer inventory is ten; default is
+141. The gate verifies C3 is TSan-instrumented as well as the allocation-fault
 contract. No new installed signature or production/performance claim is added.
 
 The game gateway replay runs the pinned Q3/Q5 workload against a Release install
@@ -201,7 +201,7 @@ Interrupted native mutation
 discards the entire arena without following partial lists. MSVC disables `/EHc`
 for this target so allocator exceptions cross the private C-linkage boundary.
 
-Verification uses five CTest tests (143 with UDP, versus default 133), real
+Verification uses five CTest tests (151 with UDP, versus default 141), real
 IPv4/IPv6 pressure/reconnect, a separate unchanged-upstream/native-socket peer
 through bounded bidirectional data/ACK loss, duplication, reordering and delay,
 and protocol/session fuzz at 20k each. The dedicated workflow records Windows/
@@ -209,7 +209,7 @@ Linux Release, Windows ASan, Linux ASan/UBSan and TSan evidence, package consume
 clean source identities and all raw hashes. Existing optional protocol checks
 remain separate. These contracts are not capacity or production validation.
 
-The independent `clang-tsan-full` job additionally runs the complete 143-test
+The independent `clang-tsan-full` job additionally runs the complete 151-test
 UDP/KCP-enabled inventory with Clang 18 on pull requests and main pushes. It
 keeps the existing GCC TSan lane. An external allocation control uses the same
 complete shared TSan runtime as the custom-new TCP contract: atomic accesses
@@ -222,7 +222,7 @@ build-clang-tsan --output out/clang-tsan-evidence`, then independently read it
 back with `python3 tests/ci/run_clang_tsan_gate.py --verify-output
 out/clang-tsan-evidence`. Linux needs Clang/LLVM 18 and its compiler-rt package;
 the workflow installs these explicitly. Evidence retains source/run identity,
-toolchain/cache/compile commands, all 143 JUnit records, raw commands/logs,
+toolchain/cache/compile commands, all 151 JUnit records, raw commands/logs,
 runtime linkage, probe binary/diagnostics and SHA-256 file identities. Empty,
 wrong-compiler, incorrectly successful race, suppressed or tampered evidence
 fails the readback. `DEBUGINFOD_URLS` is empty during the run so symbolization

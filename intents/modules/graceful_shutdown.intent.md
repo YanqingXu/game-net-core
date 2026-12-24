@@ -57,8 +57,14 @@ remaining connections closed.
 - worker loop exit remains coordinated (quit → drain functors → join)
 - completion becomes ready only after connection teardown and worker-loop join converge
 - repeated graceful-stop calls share the first operation and result
+- during server initialization a stop request waits for the pool to commit
+  or roll back. A failed attempt completes its observers as AlreadyStopped
+  without attaching stop work to an unpublished participant
 - a negative timeout is rejected before server state changes
 - timeout force-close and immediate-stop escalation remain single-shot
+- the base loop retires the drain timer when stop completes, escalates to
+  immediate stop, or is superseded by destruction. This also applies after
+  quit closes public timer cancellation. Other owners' timers are unaffected
 
 ---
 
@@ -78,13 +84,26 @@ remaining connections closed.
 - repeated graceful request returns the same shared future
 - timeout result reports the initial and forcibly-closed connection counts
 - immediate `stop()` during drain reports `ForcedByImmediateStop`
-- a request after an unrelated immediate stop reports `AlreadyStopped`
+- a graceful observer arriving during immediate stop shares its completion.
+  The observer cannot restart a timer or change the outcome. Both counts
+  describe the original forced set, even after partial base release
+- a first request after an unrelated immediate stop has finished joining
+  reports `AlreadyStopped`. Repeated observers keep the first result
 - scheduling failure and server destruction publish explicit terminal outcomes
 - forced close fallback reuses normal owner-loop cancellation/teardown
 
 ---
 
 ## 7. Test Contracts
+
+- `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
+  advances the timer queue past the original drain deadline after destruction
+  on either side of quit and after immediate escalation. It checks that
+  only an unrelated control timer fires and both observers agree
+
+- `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
+  observes immediate stop from the base and foreign threads, including a
+  worker still draining at join, and distinguishes post-join first observation
 
 - `tests/contract/tcp_server/test_tcp_server_stop_active_write.cpp` verifies:
   - immediate `stop()` retains force-close compatibility during active output

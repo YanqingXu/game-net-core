@@ -19,8 +19,8 @@ RPC_C3 = {"unit.rpc.test_rpc_codec", "contract.rpc.test_rpc_channel", "integrati
 def verify_inventory(document: dict) -> set[str]:
     tests = document.get("tests", [])
     names = [t["name"] for t in tests]
-    if len(names) != 138 or len(set(names)) != 138:
-        raise ValueError("TLS-enabled inventory must contain exactly 138 unique tests")
+    if len(names) != 146 or len(set(names)) != 146:
+        raise ValueError("TLS-enabled inventory must contain exactly 146 unique tests")
     selected = set()
     for test in tests:
         props = {p["name"]: p["value"] for p in test.get("properties", [])}

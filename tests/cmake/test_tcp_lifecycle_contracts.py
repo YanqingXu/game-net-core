@@ -1584,6 +1584,7 @@ def main() -> None:
         )
 
     tcp_client_intent_text = tcp_client_intent.read_text(encoding="utf-8")
+    require(tcp_client_intent_text, "test_tcp_client_reconnect_during_close.cpp", tcp_client_intent)
     require(
         tcp_client_intent_text,
         "tryEnableRetry()` / `tryDisableRetry()` may be called cross-thread",
@@ -1619,6 +1620,7 @@ def main() -> None:
     require(acceptor_intent_text, "test_acceptor_contract.cpp", acceptor_intent)
 
     tcp_server_intent_text = tcp_server_intent.read_text(encoding="utf-8")
+    require(tcp_server_intent_text, "test_tcp_server_start_rollback.cpp", tcp_server_intent)
     require(tcp_server_intent_text, "stop() during active write", tcp_server_intent)
     require(tcp_server_intent_text, "test_tcp_server_stop_active_write.cpp", tcp_server_intent)
     require(tcp_server_intent_text, "test_tcp_server_stop_soak.cpp", tcp_server_intent)
@@ -1667,6 +1669,7 @@ def main() -> None:
     require(tcp_connection_intent_text, "test_tcp_connection_high_water_mark.cpp", tcp_connection_intent)
     require(tcp_connection_intent_text, "repeated forceClose calls are idempotent", tcp_connection_intent)
     require(tcp_connection_intent_text, "test_tcp_connection_repeated_force_close.cpp", tcp_connection_intent)
+    require(tcp_connection_intent_text, "test_tcp_connection_force_close_queued_output.cpp", tcp_connection_intent)
     require(tcp_connection_intent_text, "repeated teardown does not leave stale registration behind", tcp_connection_intent)
     require(tcp_connection_intent_text, "test_tcp_connection_repeated_connect_destroyed.cpp", tcp_connection_intent)
     require(
@@ -1800,7 +1803,7 @@ def main() -> None:
     require(tcp_server_header_text, "TcpServerStopFuture stopGracefully", tcp_server_header)
     require(tcp_server_header_text, "ForcedAfterTimeout", tcp_server_header)
     require(tcp_server_source_text, "(void)connection->tryShutdown();", tcp_server_source)
-    require(tcp_server_source_text, "finishGracefulStopInLoop", tcp_server_source)
+    require(tcp_server_source_text, "retireConnectionsInLoop", tcp_server_source)
     require(tcp_server_source_text, "beginAggregateStopInLoop", tcp_server_source)
     require(tcp_server_source_text, "driveWorkerStopParticipant", tcp_server_source)
     require(tcp_server_source_text, "armEstablishmentRollback", tcp_server_source)
@@ -1828,8 +1831,10 @@ def main() -> None:
     require(tcp_server_source_text, "participant->baseReleased = true;", tcp_server_source)
     require(tcp_server_source_text, "participant->ackReported = true;", tcp_server_source)
     require(tcp_server_source_text, "finishAggregateStopInLoop", tcp_server_source)
-    require(tcp_server_source_text, "bool TcpServer::forceCloseAllConnections()", tcp_server_source)
-    require(tcp_server_source_text, "setCloseCallback([](const TcpConnectionPtr& conn)", tcp_server_source)
+    require(tcp_server_source_text, "WorkerStopParticipant::retireOnOwner()", tcp_server_source)
+    require(tcp_server_source_text, "releaseClosedConnectionsInLoop(participant)", tcp_server_source)
+    require(tcp_server_source_text, "participant->closed.splice(", tcp_server_source)
+    require(tcp_server_source_text, "participant->released.splice(", tcp_server_source)
     require(tcp_server_source_text, "conn->connectDestroyed();", tcp_server_source)
     require(tcp_server_header_text, "void setAcceptErrorCallback", tcp_server_header)
     require(tcp_server_header_text, "void setCallbackExceptionHandler", tcp_server_header)
@@ -2210,6 +2215,19 @@ def main() -> None:
     )
 
     tests_cmake_text = tests_cmake.read_text(encoding="utf-8")
+    for group, test in (
+        ("tcp_client", "test_tcp_client_reconnect_during_close.cpp"),
+        ("tcp_server", "test_tcp_server_start_rollback.cpp"),
+        ("tcp_connection", "test_tcp_connection_close_exception.cpp"),
+        ("tcp_connection", "test_tcp_connection_force_close_queued_output.cpp"),
+        ("tcp_server", "test_tcp_server_saturated_destruction.cpp"),
+        ("tcp_server", "test_tcp_server_saturated_removal.cpp"),
+        ("tcp_server", "test_tcp_server_authentication_before_establishment.cpp"),
+        ("tcp_server", "test_tcp_server_immediate_stop_completion.cpp"),
+    ):
+        path = repo_root / "tests" / "contract" / group / test
+        assert path.is_file(), f"missing terminal cleanup contract: {path}"
+        require(tests_cmake_text, f"{test} threading lifecycle", tests_cmake)
     require(tests_cmake_text, "test_tcp_server_stop_active_connections.cpp", tests_cmake)
     require(tests_cmake_text, "test_tcp_server_stop_active_write.cpp", tests_cmake)
     require(tests_cmake_text, "test_tcp_server_stop_soak.cpp", tests_cmake)

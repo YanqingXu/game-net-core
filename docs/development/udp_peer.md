@@ -150,7 +150,7 @@ both default and single-slot configurations have a forced-interleaving regressio
   64 delivered messages, 16 empty, 16 truncated, eight explicit rotations and
   eight unknown-source rejections; strict server zero-residue summaries.
 
-`run_udp_contracts.py` records schema v2, 138 Release tests or five UDP sanitizer
+`run_udp_contracts.py` records schema v2, 146 Release tests or five UDP sanitizer
 tests, C1 and C2 independent peer evidence and installed ON/Core-only/OFF consumers.
 The dedicated workflow covers Windows/Linux Release, Windows ASan and Linux
 ASan/UBSan/TSan. A separate instrumented job retains and rechecks exactly 20,000

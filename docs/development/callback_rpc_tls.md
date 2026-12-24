@@ -109,7 +109,7 @@ exceptions are contained; ready exceptions become TLS CallbackException.
 
 ## Validation
 
-Ordinary TCP/RPC CI remains 133 tests. TLS-enabled Release runs 138 tests; the
+Ordinary TCP/RPC CI remains 141 tests. TLS-enabled Release runs 146 tests; the
 optional workflow selects exactly five real-OpenSSL TLS/RPC-TLS tests under
 Linux ASan/UBSan, Linux TSan and Windows ASan. Installed consumers separately
 verify TLS, RPC/TLS, Core-only and RPC-only discovery, plus OFF rejection.

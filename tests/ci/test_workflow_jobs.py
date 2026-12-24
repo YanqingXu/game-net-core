@@ -17,8 +17,8 @@ from pathlib import Path
 
 SOURCE_REPOSITORY = "YanqingXu/mini_trantor"
 SOURCE_COMMIT = "3eba368475a68f677aae920d4f299b155db23d57"
-EXPECTED_CTEST_TOTAL = 133
-EXPECTED_THREADING_TOTAL = 105
+EXPECTED_CTEST_TOTAL = 141
+EXPECTED_THREADING_TOTAL = 113
 EXPECTED_CONSUMER_TOTAL = 2
 EXPECTED_EXPERIMENTAL_IO_URING_CONSUMER_TOTAL = 1
 ARTIFACT_NAME = (
@@ -894,13 +894,13 @@ def main() -> None:
     require(self_hosted_job, '"tests/ci/test_workflow_jobs.py"')
     require(self_hosted_job, "& py -3 $guard")
     require(self_hosted_job, '-G "Visual Studio 18 2026"')
-    require(self_hosted_job, "--expected-total 133")
+    require(self_hosted_job, "--expected-total 141")
     require(self_hosted_job, "--timeout 30")
     require(self_hosted_job, "- name: Install and verify package consumer")
     require(self_hosted_job, "--expected-total 2")
     require(
         self_hosted_job,
-        "--compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json",
+        "--compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json",
     )
     require(self_hosted_job, "--fail-on-compatibility-decision")
     require(self_hosted_job, "--fail-on-stable-surface-review")
@@ -976,7 +976,7 @@ def main() -> None:
     ) == 6
     require(workflow, "python3 tools/compare_public_api_manifest.py")
     assert workflow.count(
-        "--compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json"
+        "--compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json"
     ) == 2
     assert workflow.count("--fail-on-compatibility-decision") == 2
     assert workflow.count("--fail-on-stable-surface-review") == 2
@@ -1058,7 +1058,7 @@ def main() -> None:
         "Build and test experimental IOE-X1–X15 io_uring",
     )
     require(linux_io_uring, "-DGAMENET_ENABLE_EXPERIMENTAL=ON")
-    require(linux_io_uring, "--expected-total 144")
+    require(linux_io_uring, "--expected-total 152")
     require(linux_io_uring, "--expect-label experimental=12")
     require(linux_io_uring, "--target gamenet_io_uring_contracts")
     require(
@@ -1115,7 +1115,7 @@ def main() -> None:
     require(linux_io_uring_asan, "-DGAMENET_ENABLE_ASAN_UBSAN=ON")
     require(linux_io_uring_asan, "-DGAMENET_ENABLE_EXPERIMENTAL=ON")
     require(linux_io_uring_asan, "detect_leaks=1:halt_on_error=1")
-    require(linux_io_uring_asan, "--expected-total 144")
+    require(linux_io_uring_asan, "--expected-total 152")
     require(linux_io_uring_asan, "--expect-label experimental=12")
     require(linux_io_uring_asan, "zero_progress_probe")
     require(linux_io_uring_asan, "tcp_connection_hub")
@@ -1303,8 +1303,8 @@ def main() -> None:
     require(ci_docs, "tools/verify_ci_evidence_set.py")
     require(ci_docs, "gamenet.ci_evidence.v1")
     require(ci_docs, "gamenet.ci_evidence_set.v1")
-    require(ci_docs, "exactly 133")
-    require(ci_docs, "threading=105")
+    require(ci_docs, "exactly 141")
+    require(ci_docs, "threading=113")
     require(ci_docs, "exactly 2")
     require(ci_docs, "--output-junit")
     require(ci_docs, "--output-log")

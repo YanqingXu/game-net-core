@@ -10,11 +10,11 @@ from kcp_examples import exercise_examples, verify_examples
 from kcp_game_layers import TEST as GAME_TEST, verify_game_layers
 from run_udp_contracts import CONTRACTS as UDP_CONTRACTS
 CONTRACTS={'unit.kcp.test_kcp_engine','contract.kcp.test_kcp_transport','contract.kcp.test_kcp_transport_endpoint','integration.kcp.test_kcp_reliable',GAME_TEST}
-FULL_TEST_COUNT = 143
+FULL_TEST_COUNT = 151
 
 def verify_inventory(document):
     tests=document.get('tests',[]);names=[t['name'] for t in tests]
-    if len(names)!=FULL_TEST_COUNT or len(set(names))!=FULL_TEST_COUNT:raise ValueError('KCP inventory must be exactly 143')
+    if len(names)!=FULL_TEST_COUNT or len(set(names))!=FULL_TEST_COUNT:raise ValueError('KCP inventory must be exactly 151')
     selected=set()
     for t in tests:
         props={p['name']:p['value'] for p in t.get('properties',[])}

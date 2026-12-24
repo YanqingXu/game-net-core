@@ -4,6 +4,7 @@
 #include "gamenet/core/net/Buffer.h"
 #include "gamenet/core/net/SocketsOps.h"
 
+#include "support/StreamRead.h"
 #include "support/TestAssert.h"
 #include <cerrno>
 #include <string>
@@ -63,9 +64,13 @@ int main() {
         GAMENET_TEST_ASSERT(written == static_cast<ssize_t>(payload.size()));
 
         gamenet::net::Buffer buffer;
-        int savedErrno = 0;
-        const ssize_t n = buffer.readFd(pipe.readFd, &savedErrno);
-        GAMENET_TEST_ASSERT(n == static_cast<ssize_t>(payload.size()));
+        gamenet::test::readTestBytes(payload.size(), [&](int& error) {
+            const auto before = buffer.readableBytes();
+            const auto n = buffer.readFd(pipe.readFd, &error);
+            const auto appended = n > 0 ? static_cast<std::size_t>(n) : 0;
+            GAMENET_TEST_ASSERT(buffer.readableBytes() == before + appended);
+            return n;
+        });
         GAMENET_TEST_ASSERT(buffer.readableBytes() == payload.size());
         GAMENET_TEST_ASSERT(buffer.retrieveAllAsString() == payload);
     }
@@ -80,10 +85,7 @@ int main() {
         const ssize_t n = buffer.writeFd(pipe.writeFd, &savedErrno);
         GAMENET_TEST_ASSERT(n == static_cast<ssize_t>(payload.size()));
 
-        char readBuf[64] = {};
-        const ssize_t r = gamenet::net::sockets::read(pipe.readFd, readBuf, sizeof(readBuf));
-        GAMENET_TEST_ASSERT(r == static_cast<ssize_t>(payload.size()));
-        GAMENET_TEST_ASSERT(std::string(readBuf, static_cast<std::size_t>(r)) == payload);
+        gamenet::test::expectTestPayload(pipe.readFd, payload);
     }
 
     {

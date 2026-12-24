@@ -36,7 +36,7 @@ under saturated ordinary admission, first reason, stale-generation isolation and
 outliving-owner safety. tests/ci/kcp_examples.py executes both real examples on
 IPv4/IPv6 with empty/fragmented messages and negative options/deadlines. The KCP
 runner adds installed adapter discovery and physical OFF rejection to all five
-existing lanes. The full Clang TSan gate now requires all 143 native tests; its
+existing lanes. The full Clang TSan gate now requires all 151 native tests; its
 external atomic/race probes retain their original semantics. Existing independent
 upstream interoperability, 20k protocol/session fuzz and optional regressions
 remain required. No skipped case, sleep-based fake peer or copied summary
@@ -198,7 +198,7 @@ one test, with a build RPATH to the compiler's runtime directory, so ELF symbol
 interposition preserves the replacements without duplicate static definitions.
 Other targets retain their existing sanitizer linkage. Keep instrumentation and
 malloc/free interception enabled; no sanitizer suppression replaces this gate.
-The dedicated Clang 18 TSan CI gate executes the entire 143-test KCP/UDP-enabled
+The dedicated Clang 18 TSan CI gate executes the entire 151-test KCP/UDP-enabled
 inventory, separately from the existing GCC configuration. Its external
 allocation probe must pass atomic accesses and diagnose deliberate non-atomic
 heap accesses with exit 66 and malloc/custom-new stacks. Do not add the probe to
@@ -564,6 +564,9 @@ suppressed, tampered or incorrectly successful probe evidence on readback.
   operation, notice, callback frame, or lease remains
 
 ## 5.1 Runtime Profile Required Test Examples
+- Profile clients that start a nonblocking connect share one deadline for
+  connection progress and the complete write. A pending first write can be
+  retried until that deadline. Partial progress never resets the deadline.
 - the cross-Profile integration contract must execute the same real framed TCP
   echo and graceful-stop lifecycle through Profiles A/B/C/D, compare a narrow
   normalized outcome, and still assert each Profile's distinct handoff,
@@ -698,6 +701,10 @@ For lifecycle-sensitive modules, tests should include:
   `pendingOutputBytes`, require exact zero after drain/close, and keep existing
   slow-peer, synchronous-failure, cancellation, and write-complete ordering
   contracts green
+- hold the owner while a producer reserves output, then force close before
+  executor dispatch. Check connection, loop, server and global balances before
+  and after dispatch and after teardown. On Windows prove no new submission
+  during completion drain or after a force request at partial completion
 - deterministic Windows read-storage hooks prove zero allocation before first
   post, a 4 KiB submission/retention ceiling, reuse across multi-chunk input,
   and zero retained bytes only after pending-read cancellation is consumed.
@@ -706,6 +713,25 @@ For lifecycle-sensitive modules, tests should include:
 - Connector owner-affinity rejection, callback re-entry, configured-backoff
   restart, and accepted/rejected facade-generation races, including two
   Accepted operations where the latest request supersedes an in-flight attempt
+- hold peer EOF after direct client connection shutdown with retry disabled.
+  Demand exactly one replacement for repeated accepted connects, none after
+  a newer stop, and a fresh admission opportunity after QueueFull
+- on a two-node base loop repeatedly fail zero-worker server initialization.
+  Check exact node and budget restoration before retry, preserve the original
+  exception, and verify stop after successful retry and partial worker rollback
+- re-enter stop from initialization and admission observers, pause a worker
+  just before publication, and destroy a server ahead of a queued mark.
+  Verify stop result isolation, no late publication and owner final release
+- cover worker authentication before, during and after base-loop revocation.
+  Keep the concurrent case free of a submission-complete wait. Verify
+  deferred destruction from a timeout observer. Require initial admission
+  before checking EOF or connection reset, and reject unrelated read errors
+- coalesce two authentication expirations with a one-entry advance budget.
+  Extract the continuation alongside an earlier quit-and-destroy timer and
+  check the batch size, single timeout notification and lifecycle cleanup
+- after destroying a draining server before or after quit, or escalating
+  to immediate stop, advance the base timer queue beyond the drain deadline.
+  Count actual dispatches and verify that an unrelated timer still fires
 - AcceptEx and ConnectEx immediate-quit tests must first prove a real successful
   pending submission, then prove cancellation creates exactly one obligation;
   synchronous non-pending failures must create none

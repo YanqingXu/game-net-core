@@ -148,7 +148,7 @@ jobs:
             }
           }
           & py -3 tools/compare_public_api_manifest.py `
-            --compatibility-baseline api/baselines/v0.3.0-perf-r1-reviewed.json `
+            --compatibility-baseline api/baselines/v0.3.1-ns5-reviewed.json `
             --fail-on-compatibility-decision `
             --fail-on-stable-surface-review `
             --compatibility-output ci-evidence/public-api-compatibility-diff.json `
@@ -173,7 +173,7 @@ jobs:
           py -3 tools/verify_ctest_inventory.py `
             --test-dir "$env:GAMENET_BUILD_DIR" `
             --config "$env:GAMENET_CONFIGURATION" `
-            --expected-total 133 `
+            --expected-total 141 `
             --output ci-evidence/ctest-inventory.json
 
       - name: Build

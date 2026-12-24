@@ -298,9 +298,11 @@ def _verify_snapshot_against_git(
     commit: str,
     errors: list[str],
 ) -> None:
+    independent_path = "api/experimental_io_uring_api_manifest.json"
     tree = _run_git(
         repo_root,
-        ["ls-tree", "-r", "--name-only", commit, "--", "include/gamenet", "src", "CMakeLists.txt"],
+        ["ls-tree", "-r", "--name-only", commit, "--", "include/gamenet",
+         "src", "CMakeLists.txt", independent_path],
     )
     if tree is None or tree.returncode != 0:
         detail = "git is unavailable" if tree is None else tree.stderr.strip()
@@ -311,6 +313,33 @@ def _verify_snapshot_against_git(
     actual_headers = sorted(
         path for path in tree_paths if path.startswith("include/gamenet/") and path.endswith(".h")
     )
+    # Newer checkpoints ship the experimental component under a separate
+    # manifest. Account for its exact inventory at this same Git revision.
+    independent_targets: set[str] = set()
+    if independent_path in tree_paths:
+        content = _git_object_text(repo_root, commit, independent_path, errors)
+        if content is None:
+            return
+        try:
+            component = json.loads(content)
+        except json.JSONDecodeError:
+            errors.append("invalid historical experimental manifest")
+            return
+        separate = [
+            h for h in actual_headers if h.startswith(INDEPENDENT_EXPERIMENTAL_HEADER_PREFIXES)
+        ]
+        if (
+            not isinstance(component, dict)
+            or component.get("schema") != "gamenet.experimental_io_uring_api_manifest.v1"
+            or not separate
+            or component.get("headers") != separate
+            or not isinstance(component.get("target"), str)
+            or component["target"] not in INDEPENDENT_EXPERIMENTAL_TARGETS
+        ):
+            errors.append("historical experimental Git inventory mismatch")
+            return
+        independent_targets.add(component["target"])
+        actual_headers = sorted(set(actual_headers) - set(separate))
     header_groups = snapshot.get("headers")
     declared_headers = sorted(
         header
@@ -387,6 +416,9 @@ def _verify_snapshot_against_git(
         if isinstance(target, str)
     )
     actual_targets = exported_targets_from_cmake_documents(cmake_documents)
+    if not independent_targets.issubset(actual_targets):
+        errors.append("historical experimental target is missing from Git")
+    actual_targets = [target for target in actual_targets if target not in independent_targets]
     if declared_targets != actual_targets:
         errors.append(
             "historical baseline Git target inventory mismatch: "

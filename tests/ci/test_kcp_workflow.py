@@ -59,7 +59,7 @@ def main():
             return self.code
     verify_settled_reset(Process(0))
     for code in [None,1,-1]:rejects(verify_settled_reset,Process(code))
-    names=[*[f'baseline.test.{i}' for i in range(133)],*sorted(UDP_CONTRACTS|CONTRACTS)]
+    names=[*[f'baseline.test.{i}' for i in range(141)],*sorted(UDP_CONTRACTS|CONTRACTS)]
     inventory={'tests':[{'name':n,'properties':[{'name':'LABELS','value':['kcp'] if n in CONTRACTS else ['other']}]} for n in names]}
     verify_inventory(inventory)
     bad=copy.deepcopy(inventory);bad['tests'].pop();rejects(verify_inventory,bad)

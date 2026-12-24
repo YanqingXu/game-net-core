@@ -38,7 +38,7 @@ def main() -> None:
         assert f'{layer}/{module}/{source}.cpp' in block
     document = {'tests': [
         {'name': n, 'properties': [{'name': 'LABELS', 'value': ['tls'] if n in CONTRACTS else ['contract']}]}
-        for n in [*[f'baseline.test.{i}' for i in range(133)], *sorted(CONTRACTS)]]}
+        for n in [*[f'baseline.test.{i}' for i in range(141)], *sorted(CONTRACTS)]]}
     verify_inventory(document)
     invalid = copy.deepcopy(document); invalid['tests'].pop(); rejects(verify_inventory, invalid)
     invalid = copy.deepcopy(document); invalid['tests'][-1]['name'] = 'wrong.tls.replacement'; rejects(verify_inventory, invalid)
