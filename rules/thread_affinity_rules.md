@@ -714,11 +714,15 @@ No other direct mutation path is allowed for core loop state.
   cancel provisional connections under the owner publication lock. Actual
   Channel rollback and any completion drain stay on the connection owner
 - Graceful-stop requests may originate on any thread
-- Acceptor state, connection-map state, drain timers, and terminal decisions
-  are mutated only on the server base loop
+- Acceptor state, connection-map state, drain timers and aggregate stop
+  decisions are base-loop-only. A failed cross-thread handoff can publish
+  SchedulingFailed on the submitting thread without running a stop
 - Per-connection shutdown and force-close remain marshaled to each connection's
   owner loop
-- Completion is published only after worker-loop join has converged
+- Drained, ForcedAfterTimeout and ForcedByImmediateStop follow worker join.
+  Destruction publishes ServerDestroyed to a pending observer before join.
+  Never block a participating loop on the future or release worker dependencies
+  on that signal. Wait for destructor return from outside the participating loops
 - Immediate-stop observers can join the current operation from any thread.
   The base never holds the observer mutex across worker shutdown or join
 - Base-loop stop admission and each worker aggregate use lifecycle sources, so
@@ -846,6 +850,17 @@ No other direct mutation path is allowed for core loop state.
   current-generation check grants no mutation or owner-loop access
 - LogicLoop validates a tracked generation on its owner immediately before
   handler and output callbacks
+- In the installed TCP gateway, management checks the original transport and
+  generation when consuming a result. The network owner rechecks the binding
+  before send. Replacement may overlap an executing handler. Neither check
+  provides a lock over application code or a transport write.
+- Only the connection owner samples the read pause and configures its send
+  buffer. When an ordinary gateway post fails, check the control close result.
+  A failed management notification must not trigger off-owner session mutation.
+- Stop requested from a gateway callback may revoke further output. Settle
+  logic on its owner, revoke bindings on management and finish each scheduled
+  send on its network owner. Only the external coordinator may wait for
+  participating loops, and it must be able to release a paused worker directly.
 - Pipeline I/O, management, logic and endpoint handoffs must inspect typed
   admission. A rejected data handoff may request terminal endpoint close through
   the endpoint control-safe close path but may not mutate endpoint state

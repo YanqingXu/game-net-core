@@ -98,9 +98,10 @@ inventory, combat, map, room, account-provider, or other business data.
   most the configured per-advance budget. A ready remainder is explicit so the
   pipeline can continue bounded batches without rescanning the player index or
   waiting a full sweep interval.
-- A Logic command or output carrying a stale binding generation cannot produce
-  a handler side effect or endpoint send even when it was admitted before a
-  duplicate-login replacement.
+- Replacement invalidates copies of the old binding, including accepted
+  commands and pending replies. Check the original generation before handler
+  entry, output publication and endpoint send. This does not roll back work
+  already started or bytes accepted by TCP.
 
 ## Verification
 

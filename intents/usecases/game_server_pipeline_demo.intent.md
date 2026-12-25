@@ -64,8 +64,8 @@ semantics, not protocol-library responsibilities.
 - Each online connection stores the exact immutable SessionBinding returned by
   authentication. Commands carry that generation; LogicLoop validates it before
   handler and output, and management validates it again before endpoint send.
-  Duplicate replacement therefore suppresses already-queued commands from the
-  superseded connection before any business side effect.
+  Replacement observed at handler entry suppresses queued commands. A handler
+  already running may finish and must preserve the binding on its result.
 - The optional example-only stage observer runs on the observed stage thread;
   callers must synchronize shared observer state and must not block another loop.
 - Worker callbacks use independent executor/state values and only dereference
@@ -77,9 +77,10 @@ semantics, not protocol-library responsibilities.
 - `stopGracefully()` is one-shot and returns the Core shared completion future.
   It atomically closes upper-layer connection/auth/command admission, cancels
   queued example management/logic work, then delegates connection-output drain
-  and worker cleanup to `TcpServer::stopGracefully()`. The future becomes ready
-  only after that Core cleanup converges; it must not be waited on from the
-  management loop. Deadline expiry escalates through the Core forced result.
+  and worker cleanup to `TcpServer::stopGracefully()`. Explicit drain and
+  force results follow Core cleanup. ServerDestroyed can precede worker
+  join. Keep dependencies alive through destruction and do not block the
+  management or worker loops. Deadline expiry escalates through the Core forced result.
   Compatibility `stop()` requests an immediate zero-deadline completion without
   blocking the management loop. The example has cancellation semantics for
   queued application work; a production coordinator that drains application
@@ -105,6 +106,68 @@ semantics, not protocol-library responsibilities.
   neither installed nor exported.
 - The demo does not define account auth, message headers/codecs, player business
   state, HTTP/RPC, UDP/KCP, or a production shutdown coordinator.
+
+## GW installed consumer verification intent
+
+The [gateway acceptance matrix](../../docs/development/gw0-gateway-lifecycle.md)
+defines a separate installed-package test of these handoffs. GW0 records the
+design and hardens the stop regressions. The GW1 consumer must build from
+the installation alone and exercise real TCP with two worker owners, one
+management loop and a distinct logic loop. It must not link this example,
+access private test hooks, or add a dependency to Core.
+
+- Carry owned frames and immutable bindings across loops. Preserve the
+  original target and recheck the binding on the sending owner for each
+  bound reply and broadcast. This last unicast check is a consumer requirement.
+- Record queue admission, handler execution, send result and peer receipt
+  separately. Prove revocation with controlled ordering and positive progress
+  on an unaffected connection. Never infer a drop from silence alone.
+- Close admission before teardown. Reconcile pending commands, committed
+  work, broadcast reservations and connection output independently. The
+  network stop future cannot establish completion of the other layers.
+
+The standalone `tests/cmake/gateway_install_consumer` isolates each scenario
+in its own process. GW1-01 checks actual connection owners and command execution on a
+fourth thread. GW1-02 synchronizes partial prefix and payload observations,
+forces a bounded multi-frame push and checks both reply and broadcast streams.
+GW1-03 delays binding without blocking a loop, replays completion after
+disconnect and each pending limit, then releases a healthy attempt. GW1-04
+drives session time explicitly through the public clock parameters while
+commands and endpoint closure use real TCP. All four close with cooperative
+peers, an observed Drained result and zero pending work.
+
+GW2-01 replaces a live transport after admission and observes the old TCP
+disconnect on management before resuming logic. GW2-02 moves replacement to
+handler execution, management receipt and the queued endpoint reply. At each
+handoff, validate the captured binding without rerouting by player name.
+GW2-03 revokes one target after routing or after dispatch admission. Account
+for the original target exactly once, check all reservations before reuse and
+prove both players can receive a new broadcast. Already accepted TCP bytes
+are outside the cancellation boundary.
+
+GW3 keeps the same installed package and separates connection pressure,
+logic queue admission, broadcast reservations and ordinary executor admission.
+Observe a paused connection on its network owner before and after unrelated
+traffic on another owner. Bound output at all four scopes and prove recovery
+with exact peer bytes. Exercise logic count, aggregate bytes and single payload
+limits separately. A rejected submission has no handler or output. Close the
+affected transport on a critical handoff failure via requestClose and reconcile
+its session on management, including a rejected offline post. Accepted session
+posts still owe exactly one terminal result. A failed broadcast target has one
+drop reason and must return every partial reservation before reuse.
+
+GW4 seals gateway admission before network drain. A reply still on management
+is application work. A superseded reply must be discarded on its original
+binding even when shutdown starts under read pressure. Retire a delayed
+offline notification by the original transport before clearing the session
+indexes. It must leave the replacement binding intact. A frame already
+accepted by TCP must drain to a cooperative peer before EOF. A slow peer
+with an open write side can instead cause timeout or immediate escalation.
+Join repeated observers to the same network result. Settle the logic batch,
+queue discard, session indexes and broadcast targets independently.
+Callbacks may initiate stop, but defer destruction to a later management
+turn. For an interrupted drain retain external witnesses until the destructor
+returns and management has processed its own remaining cleanup.
 
 ## Verification
 

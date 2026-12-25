@@ -11,6 +11,7 @@
 #include "support/LoopTest.h"
 #include "support/TestAssert.h"
 
+#include "../../../src/core/net/detail/EventLoopActiveBatchHarness.h"
 #include "../../../src/core/net/detail/TcpConnectionConstructionHarness.h"
 
 #include <atomic>
@@ -262,6 +263,11 @@ void verifyDeadlineBatchAtQuit() {
     int accepted = 0;
     int expired = 0;
     std::size_t extracted = 0;
+    int controls = 0;
+    base.runAfter(1h, [&] { ++controls; });
+    const auto watchdog = base.runAfter(5s, [] {
+        GAMENET_TEST_FAIL("pending deadline survived loop quit");
+    });
     auto server = std::make_unique<TcpServer>(
         &base, InetAddress(0, true), "deadline-batch-at-quit");
     server->setThreadNum(1);
@@ -286,6 +292,8 @@ void verifyDeadlineBatchAtQuit() {
             // Insert before the driver posts its zero-delay continuation.
             // The next timer batch extracts both before public cancel closes.
             base.runAfter(0ms, [&] {
+                // Leave only the independent control for the post-quit probe.
+                GAMENET_TEST_ASSERT(base.tryCancel(watchdog) == PostResult::Accepted);
                 base.quit();
                 server.reset();
             });
@@ -294,11 +302,26 @@ void verifyDeadlineBatchAtQuit() {
     server->start();
     const auto first = gamenet::test::connectTestClient(server->listenAddress());
     const auto second = gamenet::test::connectTestClient(server->listenAddress());
-    gamenet::test::runLoopWithTimeout(base, 5s, "pending deadline survived loop quit");
+    base.loop();
     gamenet::test::closeTestSocket(first);
     gamenet::test::closeTestSocket(second);
     GAMENET_TEST_ASSERT(!server && expired == 1 && extracted >= 2);
     GAMENET_TEST_ASSERT(base.attachedLifecycleNodeCount() == 0);
+
+    // Batch size includes cancelled entries. Check the periodic driver
+    // separately, even if a residual callback would just reject a weak token.
+    std::size_t postQuit = 0;
+    base.setEventLoopMetricCallback([&](const EventLoopMetricSample& sample) {
+        if (sample.event == EventLoopMetricEvent::TimersDrained) {
+            postQuit += sample.drainedWork;
+        }
+    });
+    const auto now = gamenet::base::now();
+    detail::EventLoopActiveBatchHarness::runExpiredTimers(base, now + 1min);
+    GAMENET_TEST_ASSERT(postQuit == 0 && controls == 0);
+    detail::EventLoopActiveBatchHarness::runExpiredTimers(base, now + 2h);
+    GAMENET_TEST_ASSERT(postQuit == 1 && controls == 1 && expired == 1);
+    base.setEventLoopMetricCallback({});
 }
 
 }  // namespace

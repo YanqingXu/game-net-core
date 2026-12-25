@@ -84,8 +84,8 @@ It is the lifecycle boundary between listening infrastructure and per-connection
 - shutdown should detach callbacks before asynchronous teardown continues
 - stop() during active write must let connection-owner close/cancel ordering
   drain pending operations before connection destruction
-- graceful-stop completion is published only after the final connection
-  teardown and worker-loop join; timeout escalation remains single-shot
+- Drained, ForcedAfterTimeout and ForcedByImmediateStop are published only
+  after final connection teardown and worker-loop join. Escalation is single-shot
 - admission options are immutable after start and default to disabled so
   existing servers preserve unlimited/admitted behavior
 - every callback, policy, thread-pool, admission, backpressure, output-memory,
@@ -136,13 +136,15 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   server-owned Channels/callback links for the generation, and can no longer
   call the base TcpServer
 - explicit stop starts thread-pool quit/join after every participating
-  worker has acked. The graceful future becomes ready only after join
-- destruction supersedes any unfinished stop with ServerDestroyed. After
-  base release the worker's committed retirement and completion obligations
-  drain during quit before join returns, without a further base handshake
+  worker has acked. It publishes the aggregate result after join
+- destruction publishes ServerDestroyed to existing pending observers before
+  joining workers. This signal cannot authorize releasing worker dependencies.
+  A completed result is never overwritten. After base release the worker's
+  committed retirement and completion obligations drain during quit before
+  join returns, without a further base handshake
 - destruction seals stop admission before invoking teardown callbacks.
   Re-entry during the destructor cannot replace retirement with a force
-  command. A new graceful observer then receives ServerDestroyed and a
+  command. A first graceful observer then receives ServerDestroyed and a
   reentrant authentication request returns OwnerUnavailable. Callers
   must never access the server after destruction returns
 - server callbacks may request stop. They must not destroy the server
@@ -304,10 +306,13 @@ It is the lifecycle boundary between listening infrastructure and per-connection
   reset confirms peer closure. A timeout observer can request stop and
   defer destruction to a subsequent base-loop turn. Cover an extracted
   deadline continuation behind an earlier timer that quits and destroys
-  the server in the same batch
+  the server in the same batch. Advance past the driver period after quit
+  and verify no residual dispatch before a separate control timer fires once
 - `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
   verifies shared observations before and after join, including foreign
-  observers, zero workers and a late first request after an immediate stop
+  observers, zero workers and a late first request after an immediate stop.
+  Compare the same pending observer at worker quiescence for explicit drain
+  and destruction before base dispatch
 - `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
   destroys an active server with both worker queues full and verifies
   owner close, completion drain and worker join. It also covers a queued

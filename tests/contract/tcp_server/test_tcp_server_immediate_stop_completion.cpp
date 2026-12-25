@@ -119,10 +119,67 @@ void verifyWorkerJoin(bool observeDuringJoin) {
     GAMENET_TEST_ASSERT(quiescing && down == 1);
 }
 
+enum class StopPath { Drain, DestroyBeforeDispatch };
+
+void verifyPendingStopAtWorkerExit(StopPath path) {
+    EventLoop base;
+    std::promise<TcpServerStopFuture> transfer;
+    auto handoff = transfer.get_future();
+    int workerChecks = 0;
+    auto server = std::make_unique<TcpServer>(
+        &base, InetAddress(0, true), "pending-stop-at-worker-exit");
+    server->setThreadNum(1);
+    server->setThreadInitCallback([&](EventLoop* worker) {
+        (void)detail::EventLoopLifecycleRegistry::attachQuiesceParticipant(
+            *worker, [&] {
+                // The base cannot finish joining us yet. Only inspect the
+                // existing observer, never call into a retiring server.
+                GAMENET_TEST_ASSERT(!base.isInLoopThread());
+                GAMENET_TEST_ASSERT(handoff.wait_for(0ms) == std::future_status::ready);
+                const auto pending = handoff.get();
+                if (path == StopPath::Drain) {
+                    GAMENET_TEST_ASSERT(pending.wait_for(0ms) == std::future_status::timeout);
+                } else {
+                    GAMENET_TEST_ASSERT(pending.wait_for(0ms) == std::future_status::ready);
+                    GAMENET_TEST_ASSERT(pending.get().outcome == TcpServerStopOutcome::ServerDestroyed);
+                }
+                ++workerChecks;
+            });
+    });
+    server->start();
+
+    // Finish the producer before destruction. Neither path has dispatched
+    // the stop signal on the base when the worker receives its observer.
+    const auto observer = std::async(std::launch::async, [ptr = server.get()] {
+        return ptr->stopGracefully({1h});
+    }).get();
+    GAMENET_TEST_ASSERT(observer.wait_for(0ms) == std::future_status::timeout);
+    transfer.set_value(observer);
+    if (path == StopPath::Drain) {
+        base.runEvery(1ms, [&] {
+            if (observer.wait_for(0ms) == std::future_status::ready) {
+                base.quit();
+            }
+        });
+        gamenet::test::runLoopWithTimeout(base, 4s, "pending drain did not join");
+        GAMENET_TEST_ASSERT(observer.get().outcome == TcpServerStopOutcome::Drained);
+    }
+    server.reset();
+    GAMENET_TEST_ASSERT(workerChecks == 1);
+    GAMENET_TEST_ASSERT(observer.wait_for(0ms) == std::future_status::ready);
+    const auto expected = path == StopPath::Drain
+        ? TcpServerStopOutcome::Drained
+        : TcpServerStopOutcome::ServerDestroyed;
+    GAMENET_TEST_ASSERT(observer.get().outcome == expected);
+    GAMENET_TEST_ASSERT(base.attachedLifecycleNodeCount() == 0);
+}
+
 }  // namespace
 
 int main() {
     verifyBaseReentry();
     verifyWorkerJoin(true);
     verifyWorkerJoin(false);
+    verifyPendingStopAtWorkerExit(StopPath::Drain);
+    verifyPendingStopAtWorkerExit(StopPath::DestroyBeforeDispatch);
 }

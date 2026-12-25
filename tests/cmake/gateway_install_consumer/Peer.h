@@ -1,0 +1,108 @@
+// Copyright 2026 Yanqing Xu
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "Gateway.h"
+
+#include <gamenet/core/net/SocketsOps.h>
+
+#include <cerrno>
+#include <string_view>
+#include <utility>
+
+namespace gateway {
+
+// Independently encode the wire format and compare the entire byte stream,
+// including lengths. Only the external coordinator uses blocking sockets.
+inline std::string wire(std::string_view payload) {
+    GW_CHECK(payload.size() <= bulkBytes);
+    const auto length = htonl(static_cast<std::uint32_t>(payload.size()));
+    return std::string(reinterpret_cast<const char*>(&length), sizeof(length)).append(payload);
+}
+
+class Peer {
+public:
+    explicit Peer(const net::InetAddress& address, int receiveBuffer = 0)
+        : socket_(::socket(address.family(), SOCK_STREAM, IPPROTO_TCP)) {
+        GW_CHECK(socket_ != net::kInvalidSocket);
+#ifdef _WIN32
+        const DWORD timeout = 4000;
+#else
+        const timeval timeout{4, 0};
+#endif
+        for (const int option : {SO_RCVTIMEO, SO_SNDTIMEO}) {
+            GW_CHECK(::setsockopt(socket_, SOL_SOCKET, option,
+                     reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0);
+        }
+        if (receiveBuffer > 0) {
+            GW_CHECK(::setsockopt(socket_, SOL_SOCKET, SO_RCVBUF,
+                     reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer)) == 0);
+        }
+        GW_CHECK(::connect(socket_, address.getSockAddr(), address.getSockAddrLen()) == 0);
+    }
+
+    Peer(const Peer&) = delete;
+    Peer& operator=(const Peer&) = delete;
+    ~Peer() { close(); }
+
+    void close() {
+        if (socket_ != net::kInvalidSocket) {
+            net::sockets::close(std::exchange(socket_, net::kInvalidSocket));
+        }
+    }
+
+    void write(std::string_view bytes) {
+        while (!bytes.empty()) {
+            const auto n = net::sockets::write(socket_, bytes.data(), bytes.size());
+            if (n < 0 && net::sockets::isInterrupted(net::sockets::lastError())) continue;
+            GW_CHECK(n > 0);
+            bytes.remove_prefix(static_cast<std::size_t>(n));
+        }
+    }
+
+    void expect(std::string_view payload) {
+        auto expected = wire(payload);
+        std::string received(expected.size(), '\0');
+        std::size_t offset = 0;
+        while (offset < received.size()) {
+            auto n = net::sockets::read(socket_, received.data() + offset, received.size() - offset);
+            if (n < 0 && net::sockets::isInterrupted(net::sockets::lastError())) continue;
+            GW_CHECK(n > 0);
+            offset += static_cast<std::size_t>(n);
+        }
+        GW_CHECK(received == expected);
+        if (payload.size() > 128) std::printf("peer received frame bytes=%zu\n", received.size());
+        else std::printf("peer received %.*s\n", static_cast<int>(payload.size()), payload.data());
+    }
+
+    void exchange(std::string_view payload) {
+        write(wire(payload));
+        expect("REPLY " + std::string(payload));
+    }
+
+    // Inspect the server's half-close while retaining our write side.
+    void expectEof(bool allowReset = false) {
+        char extra{};
+        ssize_t n;
+        do {
+            n = net::sockets::read(socket_, &extra, 1);
+        } while (n < 0 && net::sockets::isInterrupted(net::sockets::lastError()));
+#ifdef _WIN32
+        constexpr int reset = WSAECONNRESET;
+#else
+        constexpr int reset = ECONNRESET;
+#endif
+        GW_CHECK(n == 0 || (allowReset && n < 0 && net::sockets::lastError() == reset));
+    }
+
+    void finish(bool allowReset = false) {
+        expectEof(allowReset);
+        close();
+    }
+
+private:
+    net::SocketFd socket_;
+};
+
+}  // namespace gateway

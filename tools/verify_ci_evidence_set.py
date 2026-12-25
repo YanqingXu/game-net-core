@@ -27,6 +27,21 @@ EXPECTED_JOBS = (
     "windows-msvc-release",
 )
 CONSUMER_JOBS = frozenset({"linux-cmake", "windows-msvc", "windows-msvc-release"})
+GATEWAY_JOBS = frozenset({"linux-release", "windows-msvc-release"})
+GW1_CASES = frozenset({"gateway.owners", "gateway.framing", "gateway.binding", "gateway.idle"})
+GW2_CASES = GW1_CASES | {
+    "gateway.queued", "gateway.handler", "gateway.management",
+    "gateway.owner", "gateway.plan", "gateway.dispatch",
+}
+GW3_CASES = GW2_CASES | {
+    "gateway.slow-reader", "gateway.queue-tcp", "gateway.queue-limits",
+    "gateway.broadcast-limits", "gateway.handoff",
+}
+GATEWAY_CASES = GW3_CASES | {
+    "gateway.drain-empty", "gateway.drain-idle", "gateway.drain-output",
+    "gateway.timeout", "gateway.upgrade", "gateway.pending-stop",
+    "gateway.rebind-stop", "gateway.interrupted",
+}
 EXPECTED_MAIN_INVENTORY = 141
 EXPECTED_THREADING_EXECUTION = 113
 EXPECTED_CONSUMER_INVENTORY = 2
@@ -132,7 +147,7 @@ def inventory_tests(path: Path, expected_total: int) -> tuple[dict[str, list[str
     return labels_by_name, document
 
 
-def junit_tests(path: Path, expected_total: int) -> list[str]:
+def junit_tests(path: Path, expected_total: int | None, *, require_run: bool = False) -> list[str]:
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as error:
@@ -145,15 +160,26 @@ def junit_tests(path: Path, expected_total: int) -> list[str]:
         skipped = int(root.attrib.get("skipped", "0"), 10)
     except (KeyError, ValueError) as error:
         raise EvidenceSetError(f"invalid JUnit summary attributes: {path}") from error
-    require(declared_total == expected_total, f"unexpected JUnit test count: {path}")
+    if expected_total is not None:
+        require(declared_total == expected_total, f"unexpected JUnit test count: {path}")
     require(failures == 0 and errors == 0 and skipped == 0, f"JUnit contains non-passing tests: {path}")
     require(root.find(".//failure") is None, f"JUnit contains a failure element: {path}")
     require(root.find(".//error") is None, f"JUnit contains an error element: {path}")
     require(root.find(".//skipped") is None, f"JUnit contains a skipped element: {path}")
-    names = [case.attrib.get("name", "") for case in root.findall(".//testcase")]
-    require(len(names) == expected_total, f"JUnit testcase list does not match summary: {path}")
+    cases = root.findall(".//testcase")
+    if require_run:
+        require(all(case.get("status") == "run" for case in cases), f"JUnit test did not run: {path}")
+    names = [case.attrib.get("name", "") for case in cases]
+    require(len(names) == declared_total, f"JUnit testcase list does not match summary: {path}")
     require(all(names) and len(set(names)) == len(names), f"JUnit test names are missing or duplicated: {path}")
     return names
+
+
+def verify_gateway_junit(path: Path, *, allow_archive: bool = False) -> int:
+    names = junit_tests(path, None, require_run=True)
+    allowed = (GATEWAY_CASES, GW3_CASES, GW2_CASES, GW1_CASES) if allow_archive else (GATEWAY_CASES,)
+    require(set(names) in allowed, f"unexpected gateway test selection: {names}")
+    return len(names)
 
 
 def validate_identity(manifest: dict[str, Any], artifact_dir: Path) -> tuple[str, dict[str, Any]]:
@@ -333,10 +359,17 @@ def validate_producer(artifact_dir: Path, manifest_path: Path) -> tuple[str, dic
         "experimental_consumer_executed_tests": experimental_consumer_total,
         "fuzz_executed_units": fuzz_executions,
     }
+    gateway_files = {"gateway/junit.xml", "gateway/ctest.log"}
+    if gateway_files.intersection(files):
+        require(job in GATEWAY_JOBS, f"unexpected gateway producer: {job}")
+        require(gateway_files.issubset(files), f"incomplete gateway evidence for {job}")
+        summary["gateway_executed_tests"] = verify_gateway_junit(
+            files["gateway/junit.xml"], allow_archive=True
+        )
     return job, identity, summary
 
 
-def verify_evidence_set(input_root: Path, output: Path) -> dict[str, Any]:
+def verify_evidence_set(input_root: Path, output: Path, *, require_gateway: bool = False) -> dict[str, Any]:
     root = input_root.resolve()
     require(root.is_dir(), f"evidence-set input root does not exist: {input_root}")
     require(not input_root.is_symlink(), "evidence-set input root must not be a symlink")
@@ -368,6 +401,14 @@ def verify_evidence_set(input_root: Path, output: Path) -> dict[str, Any]:
         identities.append(identity)
         summaries[job] = summary
     require(set(summaries) == set(EXPECTED_JOBS), "evidence set does not contain the exact six producer jobs")
+    gateway_jobs = {job for job in summaries if "gateway_executed_tests" in summaries[job]}
+    # Older runs have either no gateway evidence or a matching pair of historical reports.
+    if require_gateway or gateway_jobs:
+        require(gateway_jobs == GATEWAY_JOBS, "missing gateway evidence from a Release producer")
+        counts = {summaries[job]["gateway_executed_tests"] for job in gateway_jobs}
+        require(len(counts) == 1, "mixed gateway generations across Release producers")
+        if require_gateway:
+            require(counts == {len(GATEWAY_CASES)}, "missing current gateway cases")
     common_identity = identities[0]
     for identity in identities[1:]:
         require(identity == common_identity, "producer manifests do not share one run/attempt/SHA identity")
@@ -396,9 +437,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify and aggregate the six main CI evidence artifacts.")
     parser.add_argument("--input-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--require-gateway", action="store_true")
     arguments = parser.parse_args()
     try:
-        aggregate = verify_evidence_set(arguments.input_root, arguments.output)
+        aggregate = verify_evidence_set(
+            arguments.input_root, arguments.output, require_gateway=arguments.require_gateway
+        )
     except (EvidenceSetError, OSError) as error:
         print(f"CI evidence-set verification failed: {error}", file=sys.stderr)
         return 1

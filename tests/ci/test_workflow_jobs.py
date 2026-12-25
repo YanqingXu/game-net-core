@@ -110,7 +110,7 @@ JOB_CONTRACTS = {
         "Test",
         60,
         ("ci-evidence/ctest-junit.xml",),
-        8,
+        9,
     ),
     "windows-msvc": JobContract(
         "python",
@@ -135,7 +135,7 @@ JOB_CONTRACTS = {
         "Test Release",
         30,
         ("ci-evidence/ctest-junit.xml", "ci-evidence/install-consumer-junit.xml"),
-        12,
+        13,
         package_step="Install and verify Release package consumer",
     ),
 }
@@ -532,6 +532,40 @@ def verify_evidence_set_verifier(repo_root: Path) -> None:
             write_junit(artifact / "ctest-junit.xml", selected_names)
             (artifact / "ctest.log").write_text("100% tests passed\n", encoding="utf-8")
 
+            if (job in {"linux-release", "windows-msvc-release"}
+                    and scenario not in {"legacy", "missing-both-gateways"}
+                    and not (scenario == "missing-gateway" and job == "linux-release")):
+                gateway = artifact / "gateway"
+                gateway.mkdir()
+                names = [
+                    "gateway.owners", "gateway.framing", "gateway.binding", "gateway.idle",
+                    "gateway.queued", "gateway.handler", "gateway.management",
+                    "gateway.owner", "gateway.plan", "gateway.dispatch",
+                    "gateway.slow-reader", "gateway.queue-tcp", "gateway.queue-limits",
+                    "gateway.broadcast-limits", "gateway.handoff",
+                    "gateway.drain-empty", "gateway.drain-idle", "gateway.drain-output",
+                    "gateway.timeout", "gateway.upgrade", "gateway.pending-stop",
+                    "gateway.rebind-stop", "gateway.interrupted",
+                ]
+                for generation, count in (("gw1", 4), ("gw2", 10), ("gw3", 15)):
+                    if scenario in {f"{generation}-archive", f"{generation}-only"}:
+                        names = names[:count]
+                if scenario == "mixed-gateway" and job == "linux-release":
+                    names = names[:15]
+                if scenario == "partial-gateway":
+                    names.pop()
+                if scenario == "wrong-gateway-case" and job == "windows-msvc-release":
+                    names[-1] = "gateway.unrelated"
+                write_junit(gateway / "junit.xml", names)
+                if scenario == "gateway-not-run":
+                    report = gateway / "junit.xml"
+                    report.write_text(
+                        report.read_text(encoding="utf-8").replace('status="run"', 'status="notrun"', 1),
+                        encoding="utf-8",
+                    )
+                if scenario != "missing-gateway-log":
+                    (gateway / "ctest.log").write_text("100% tests passed\n", encoding="utf-8")
+
             if job in consumer_jobs and not (scenario == "missing-consumer" and job == "windows-msvc-release"):
                 consumer_names = write_inventory(
                     artifact / "install-consumer-inventory.json",
@@ -621,10 +655,12 @@ def verify_evidence_set_verifier(repo_root: Path) -> None:
             input_root.mkdir()
             output = temporary_root / "aggregate" / "manifest.json"
             create_fixture(input_root, scenario)
+            archived = scenario in {"legacy", "gw1-archive", "gw2-archive", "gw3-archive", "mixed-gateway"}
             result = subprocess.run(
                 [
                     sys.executable,
                     str(verifier),
+                    *([] if archived else ["--require-gateway"]),
                     "--input-root",
                     str(input_root),
                     "--output",
@@ -667,8 +703,32 @@ def verify_evidence_set_verifier(repo_root: Path) -> None:
     assert next(
         producer for producer in aggregate["producers"] if producer["job"] == "linux-cmake"
     )["experimental_consumer_executed_tests"] == EXPECTED_EXPERIMENTAL_IO_URING_CONSUMER_TOTAL
+    assert {
+        p["job"]: p["gateway_executed_tests"] for p in aggregate["producers"]
+        if "gateway_executed_tests" in p
+    } == {"linux-release": 23, "windows-msvc-release": 23}
+    legacy, archived = run_verifier("legacy")
+    assert legacy.returncode == 0 and archived is not None, legacy.stderr
+    assert all("gateway_executed_tests" not in p for p in archived["producers"])
+    for generation, count in (("gw1-archive", 4), ("gw2-archive", 10), ("gw3-archive", 15)):
+        result, archive = run_verifier(generation)
+        assert result.returncode == 0 and archive is not None, result.stderr
+        assert {
+            p["job"]: p["gateway_executed_tests"] for p in archive["producers"]
+            if "gateway_executed_tests" in p
+        } == {"linux-release": count, "windows-msvc-release": count}
 
     negative_cases = {
+        "gw1-only": "missing current gateway cases",
+        "gw2-only": "missing current gateway cases",
+        "gw3-only": "missing current gateway cases",
+        "mixed-gateway": "mixed gateway generations",
+        "partial-gateway": "unexpected gateway test selection",
+        "missing-both-gateways": "missing gateway evidence",
+        "missing-gateway": "missing gateway evidence",
+        "wrong-gateway-case": "unexpected gateway test selection",
+        "gateway-not-run": "JUnit test did not run",
+        "missing-gateway-log": "incomplete gateway evidence",
         "missing-job": "exactly six producer artifact directories",
         "identity-mismatch": "one run/attempt/SHA identity",
         "corrupt-hash": "mismatch for evidence file",
@@ -762,6 +822,19 @@ def verify_job_evidence_contract(job_name: str, job: str, contract: JobContract)
     require(manifest, "--require-canonical-artifact-name")
     assert manifest.count("--artifact-name") == 1
     assert manifest.count("--command '") == contract.manifest_command_count
+    if job_name in {"linux-release", "windows-msvc-release"}:
+        gateway = step_block(job, "Verify installed TCP gateway")
+        command = (
+            f"{contract.interpreter} tools/run_gateway_consumer.py "
+            f"--prefix {contract.test_dir}/_install --evidence-dir ci-evidence/gateway"
+        )
+        command += (
+            " --linux-ci" if job_name == "linux-release"
+            else ' --generator "Visual Studio 18 2026" --architecture x64'
+        )
+        require(gateway, f"run: {command}")
+        require(manifest, f"--command '{command}'")
+        assert job.index("cmake --install ") < job.index(gateway) < job.index(manifest)
 
     assert upload.startswith("      - name: Upload CI evidence\n")
     require(upload, "id: ci-evidence-upload")
@@ -1230,6 +1303,7 @@ def main() -> None:
         "if: steps.producer-evidence-availability.outputs.available == 'true'",
     )
     require(aggregate, "python3 tools/verify_ci_evidence_set.py")
+    require(aggregate, "--require-gateway")
     require(aggregate, "--input-root ci-evidence-producers")
     require(aggregate, "--output ci-evidence-aggregate/manifest.json")
     aggregate_upload = step_block(aggregate_job, "Upload aggregate CI evidence")

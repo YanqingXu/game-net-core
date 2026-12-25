@@ -923,6 +923,9 @@ jobs:
             --expected-commit "$(git rev-parse HEAD)" \
             --expected-platform linux
 
+      - name: Verify installed TCP gateway
+        run: python3 tools/run_gateway_consumer.py --prefix build-release/_install --evidence-dir ci-evidence/gateway --linux-ci
+
       - name: Write CI evidence manifest
         if: always()
         env:
@@ -942,6 +945,7 @@ jobs:
             --command 'ctest --test-dir build-release --output-on-failure --timeout 60 --output-junit $PWD/ci-evidence/ctest-junit.xml --output-log $PWD/ci-evidence/ctest.log' \
             --command 'curl --fail --location --retry 3 --output build-release/v02-download/game-net-core-v0.2.0-phase4-preview.tar.gz https://github.com/YanqingXu/game-net-core/releases/download/v0.2.0-phase4-preview/game-net-core-v0.2.0-phase4-preview.tar.gz' \
             --command 'cmake --install build-release --prefix $PWD/build-release/_install' \
+            --command 'python3 tools/run_gateway_consumer.py --prefix build-release/_install --evidence-dir ci-evidence/gateway --linux-ci' \
             --command 'python3 tools/run_release_consumer_gate.py --candidate-sha $(git rev-parse HEAD) --platform linux --current-install-tree build-release/_install --v02-source-archive build-release/v02-download/game-net-core-v0.2.0-phase4-preview.tar.gz --work-root build-release/release-consumer-gate --evidence-dir ci-evidence/release-consumer' \
             --command 'python3 tools/verify_release_consumer_evidence.py --evidence-dir ci-evidence/release-consumer --expected-commit $(git rev-parse HEAD) --expected-platform linux'
 
@@ -1392,6 +1396,10 @@ jobs:
             --output-junit "$pwd/ci-evidence/install-consumer-junit.xml" `
             --output-log "$pwd/ci-evidence/install-consumer-ctest.log"
 
+      - name: Verify installed TCP gateway
+        shell: pwsh
+        run: python tools/run_gateway_consumer.py --prefix build-windows-release/_install --evidence-dir ci-evidence/gateway --generator "Visual Studio 18 2026" --architecture x64
+
       - name: Download pinned v0.2 canonical source asset
         shell: pwsh
         run: |
@@ -1449,6 +1457,7 @@ jobs:
             --command 'cmake --build build-windows-release --config Release --parallel' `
             --command 'ctest --test-dir build-windows-release -C Release --output-on-failure --timeout 30 --output-junit $pwd/ci-evidence/ctest-junit.xml --output-log $pwd/ci-evidence/ctest.log' `
             --command 'cmake --install build-windows-release --config Release --prefix $pwd/build-windows-release/_install' `
+            --command 'python tools/run_gateway_consumer.py --prefix build-windows-release/_install --evidence-dir ci-evidence/gateway --generator "Visual Studio 18 2026" --architecture x64' `
             --command 'cmake -S tests/cmake/install_consumer -B build-windows-release-install-consumer -G "Visual Studio 18 2026" -A x64 -DCMAKE_PREFIX_PATH=$pwd/build-windows-release/_install' `
             --command 'python tools/verify_ctest_inventory.py --test-dir build-windows-release-install-consumer --config Release --expected-total 2 --output ci-evidence/install-consumer-inventory.json' `
             --command 'cmake --build build-windows-release-install-consumer --config Release --parallel' `
@@ -1587,6 +1596,7 @@ jobs:
         if: steps.producer-evidence-availability.outputs.available == 'true'
         run: >
           python3 tools/verify_ci_evidence_set.py
+          --require-gateway
           --input-root ci-evidence-producers
           --output ci-evidence-aggregate/manifest.json
 

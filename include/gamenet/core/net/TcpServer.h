@@ -202,11 +202,15 @@ public:
     // intentionally discard the internal typed lifecycle-signal result. Use
     // stopGracefully() when a terminal outcome must be observed.
     void stop();
-    // Completion becomes ready only after connection teardown and worker-loop
-    // join have converged. Repeated calls share the first operation/result.
+    // Drained, ForcedAfterTimeout and ForcedByImmediateStop follow connection
+    // teardown and worker join. Repeated observers share the operation/result.
     // During an immediate stop this observes ForcedByImmediateStop. A first
     // observation after that stop has finished reports AlreadyStopped.
-    // A new observer re-entering during destruction sees ServerDestroyed.
+    // Destruction publishes ServerDestroyed to pending observers before worker
+    // join. A first observer during destruction also sees ServerDestroyed.
+    // Keep worker dependencies alive until the destructor returns. A rejected
+    // handoff (SchedulingFailed) does not guarantee teardown either.
+    // Never block a participating loop waiting for this future.
     // Completion, immediate escalation and destruction retire the drain
     // timer on the base loop, even after quit seals public cancellation.
     TcpServerStopFuture stopGracefully(TcpServerStopOptions options = {});

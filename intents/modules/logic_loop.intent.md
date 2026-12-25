@@ -55,8 +55,11 @@ explicit logic `EventLoop` drains a fixed maximum on each tick.
   bytes.
 - Results distinguish accepted, queue full, payload too large, and stopped.
 - A tracked binding is checked at submit, immediately before the business
-  handler, and again before output publication. Stale commands are dropped with
-  an explicit counter and never invoke the handler or output callback.
+  handler, and again before output publication. Rejection at submit increments
+  rejectedStale. A stale command at handler entry skips both callbacks. If the
+  handler has started, it may finish. Returning the revoked binding suppresses
+  the output callback. Each of these latter two paths increments droppedStale
+  once. The handler must preserve the original binding for a bound reply.
 - Snapshots expose accepted/rejected totals, depth, queued bytes, and high-water
   marks without synchronous logic-loop coordination.
 - `stop()` closes admission, cancels the tick timer, discards queued commands,
