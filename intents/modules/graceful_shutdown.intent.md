@@ -24,7 +24,7 @@ remaining connections closed.
 
 - modules touched: Acceptor, TcpConnection, EventLoopThreadPool, TcpServer
 - `TcpServer::stopGracefully()` returns a shared completion future
-- shutdown ordering:
+- explicit shutdown ordering while the server stays alive:
   1. stop accepting new connections (Acceptor::stop)
   2. call `TcpConnection::shutdown()` so already-admitted output drains before
      the socket write side closes
@@ -55,7 +55,13 @@ remaining connections closed.
 - connection shutdown ordering is explicit (map mutation on base loop, destruction on IO loop)
 - pending callbacks do not outlive safe owners (lifetimeToken guards)
 - worker loop exit remains coordinated (quit → drain functors → join)
-- completion becomes ready only after connection teardown and worker-loop join converge
+- explicit drain and force results become ready only after connection teardown
+  and worker-loop join converge
+- destruction on the base loop publishes ServerDestroyed to a pending
+  observer before worker join. A first observer re-entering teardown also
+  receives ServerDestroyed. A previously completed result is immutable
+- a future owns only its result. Keep worker dependencies alive through
+  destructor return and base-owned cancellation state through final loop drain
 - repeated graceful-stop calls share the first operation and result
 - during server initialization a stop request waits for the pool to commit
   or roll back. A failed attempt completes its observers as AlreadyStopped
@@ -75,7 +81,8 @@ remaining connections closed.
 - cross-loop operations:
   - EventLoopThreadPool::stop() calls quit() on each worker loop (cross-thread safe via atomic + wakeup)
   - TcpConnection::shutdown()/forceClose() marshal to the connection owner loop
-- the future may be observed from any thread; result publication is synchronized
+- the future may be observed from any thread. Never block a participating loop
+  waiting for its own progress. Quiesce external callers before destruction
 
 ---
 
@@ -89,12 +96,20 @@ remaining connections closed.
   describe the original forced set, even after partial base release
 - a first request after an unrelated immediate stop has finished joining
   reports `AlreadyStopped`. Repeated observers keep the first result
-- scheduling failure and server destruction publish explicit terminal outcomes
+- SchedulingFailed reports a rejected handoff and does not establish teardown
+- ServerDestroyed reports interrupted stop and does not establish worker exit
 - forced close fallback reuses normal owner-loop cancellation/teardown
 
 ---
 
 ## 7. Test Contracts
+
+- `tests/cmake/gateway_install_consumer` checks empty, idle and backlogged
+  drains against the installed library. A later zero-timeout observer cannot
+  shorten an existing drain. Explicit timeout and escalation keep separate
+  results even when both start with a server-side half-close. Callback stop,
+  replacement under pressure and interrupted destruction check application
+  cleanup separately from the network result.
 
 - `tests/contract/tcp_server/test_tcp_server_saturated_destruction.cpp`
   advances the timer queue past the original drain deadline after destruction
@@ -103,7 +118,9 @@ remaining connections closed.
 
 - `tests/contract/tcp_server/test_tcp_server_immediate_stop_completion.cpp`
   observes immediate stop from the base and foreign threads, including a
-  worker still draining at join, and distinguishes post-join first observation
+  worker still draining at join, and distinguishes post-join first observation.
+  With the same pending request, worker quiescence sees an unready future for
+  explicit drain and a ready ServerDestroyed for destruction before dispatch
 
 - `tests/contract/tcp_server/test_tcp_server_stop_active_write.cpp` verifies:
   - immediate `stop()` retains force-close compatibility during active output
@@ -120,7 +137,8 @@ remaining connections closed.
 
 ## 8. Review Questions
 
-- Is completion published only after connection teardown and worker joins?
+- Which results prove connection teardown and worker join? Which only report
+  interruption or failure to schedule?
 - Can callbacks still target destroyed upper-layer objects?
 - Does threaded shutdown converge cleanly?
 - Does the timeout force only connections still present at expiry?

@@ -1,5 +1,60 @@
 # testing_rules.md
 
+## GW5
+
+Use one candidate for the Windows IOCP and Linux epoll Debug and Release
+suites and the installed consumers. Add Linux sanitizer runs. Repeat every
+Release scenario 50 times per platform. Separately run at least 30 minutes
+per platform in one process, rotating the complete scenario set. Count only
+finished cycles and verify the monotonic duration and all scenario records.
+Negative controls must detect duplicate receipts, changed generations and
+missing terminal events in otherwise successful evidence. Keep the isolated
+CTest inventory unchanged.
+
+## GW4
+
+Run empty, idle and backlogged drains, timeout and immediate escalation,
+callback stop with a committed batch, replacement under pressure and an
+interrupted drain as eight separate processes. Assert initial and forced
+counts, repeated result identity, peer bytes before EOF and independent
+application cleanup. Prove overlap through explicit synchronization and
+owner snapshots. Verify idle output budgets have settled before stopping,
+even if the peer already received the login reply. Check the old offline
+notification while the replacement is still indexed. Observe worker exit
+and base cleanup independently of ServerDestroyed. Require all 23 gateway
+cases in each current Release job.
+
+## GW3
+
+Extend the GW1 installed consumer with real slow-reader isolation, standalone
+and TCP logic admission, broadcast budget rollback and cross-loop overload.
+Require observed pressure and typed rejection at the intended boundary. Use
+owner snapshots and positive control traffic while the constraint is active.
+Check cleanup after release, new work after recovery and zero final occupancy.
+Preserve the fifteen GW1 through GW3 scenarios on both platforms.
+
+## GW2
+
+Run six more processes in the GW1 project. Hold one old command in the queue,
+handler, management inbox or endpoint queue, or retain a broadcast before or
+after scheduling. Only the external coordinator releases bounded test gates.
+Keep management responsive. Observe a real old disconnect after replacement,
+both live indexes, the exact cancellation stage, and positive peer traffic up
+to EOF. Check OfflineSession per original target, global and owner budgets
+before reuse, and zero residues after drain. Preserve the same ten GW1 and
+GW2 cases on both Release platforms.
+
+## GW1
+
+Build the gateway CTest project separately against an installed package.
+Preserve the default suite and the two package smoke tests. Check actual
+owner identities, observed input fragments, bounded continuations, command
+execution, endpoint results and exact peer frames up to EOF. Exercise pending
+frame and byte limits separately. Use the public session clock for expiry,
+finite waits on the external coordinator and Release-active assertions.
+Require a rejected late completion, an unaffected peer and final resource
+counts. The installed consumer cannot use private harnesses or demo code.
+
 ## KCP-C4
 
 The default-OFF/non-installed gamenet_kcp_validation and its supervisor obey
@@ -728,7 +783,13 @@ For lifecycle-sensitive modules, tests should include:
   before checking EOF or connection reset, and reject unrelated read errors
 - coalesce two authentication expirations with a one-entry advance budget.
   Extract the continuation alongside an earlier quit-and-destroy timer and
-  check the batch size, single timeout notification and lifecycle cleanup
+  check the batch size, single timeout notification and lifecycle cleanup.
+  Extraction counts include cancelled entries. After quit, advance the clock
+  past the driver period with no extra dispatch, then fire one control timer
+- hand off an unready graceful observer before any base dispatch. Poll it
+  without blocking inside worker quiescence. Require pending for explicit
+  drain and ServerDestroyed for interruption, then check the final result
+  and lifecycle-node release after destruction
 - after destroying a draining server before or after quit, or escalating
   to immediate stop, advance the base timer queue beyond the drain deadline.
   Count actual dispatches and verify that an unrelated timer still fires

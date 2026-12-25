@@ -1,0 +1,474 @@
+// Copyright 2026 Yanqing Xu
+// SPDX-License-Identifier: Apache-2.0
+
+#include "Gateway.h"
+#include "Peer.h"
+
+#include <gamenet/core/net/EventLoopThread.h>
+
+#include <charconv>
+#include <future>
+#include <initializer_list>
+
+namespace gateway {
+
+void expectBulk(Peer& peer) {
+    std::string expected;
+    for (int block = 0; block < 256; ++block) {
+        expected.push_back(static_cast<char>(block));
+        expected.append(blockBytes - 1, 'x');
+    }
+    peer.expect(expected);
+}
+
+class Scenario {
+public:
+    explicit Scenario(Options options = {}) {
+        on(management_, [&] {
+            gateway_ = std::make_unique<Gateway>(management_, logic_, options, gate_);
+        });
+        on(logic_, [&] { gateway_->startLogic(); });
+        address = on(management_, [&] { return gateway_->start(); });
+    }
+
+    net::InetAddress address;
+
+    template<class Predicate>
+    Observations wait(const char* stage, Predicate ready) {
+        const auto deadline = Clock::now() + 5s;
+        for (;;) {
+            auto state = on(management_, [&] { return gateway_->observe(); });
+            if (ready(state)) return state;
+            if (Clock::now() >= deadline) {
+                std::fprintf(stderr, "timeout at %s: connected=%zu online=%zu buffered=%zu "
+                             "pending=%zu commands=%zu outputs=%zu stale=%zu offline=%zu "
+                             "late=%zu outstanding=%zu depth=%zu bytes=%zu full=%zu "
+                             "highWater=%zu pendingScopes=%zu\n", stage, state.connections,
+                             state.online, state.buffered, state.pendingFrames,
+                             state.submitted, state.outputs, state.logicDrops, state.offlineTargets,
+                             state.lateDisconnects, state.outstandingTasks, state.queueDepth,
+                             state.queueBytes, state.queueFull, state.highWater, state.pendingScopes);
+                std::abort();
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+
+    void bind(Id attempt, bool expected) {
+        GW_CHECK(on(management_, [&] { return gateway_->finishBinding(attempt); }) == expected);
+    }
+
+    void advance(std::chrono::milliseconds offset, std::size_t expired = 0) {
+        on(management_, [&] { gateway_->advance(offset, expired); });
+    }
+
+    void resume(Stage stage) {
+        if (stage == Stage::Management || stage == Stage::Plan) {
+            on(management_, [&] { gateway_->resumeManagement(); });
+        } else {
+            gate_.release();
+        }
+    }
+
+    void checkSlowReader(bool paused) {
+        auto result = on(management_, [&] { return gateway_->checkSlowReader(paused); });
+        GW_CHECK(result.wait_for(5s) == std::future_status::ready);
+        result.get();
+    }
+
+    void holdLogic() {
+        GW_CHECK(logic_.executor().post([this] { gate_.pause(); }) == net::PostResult::Accepted);
+        wait("logic gate", [](const auto& s) { return s.gateEntered; });
+    }
+
+    void releaseLogic() { gate_.release(); }
+
+    void drain(std::initializer_list<Peer*> active, std::size_t peers,
+               std::size_t commands, std::size_t broadcasts = 0, Peer* pendingOutput = nullptr) {
+        wait("before drain", [&](const auto& s) {
+            return s.connections == active.size() && s.online == active.size() &&
+                   s.baseConnections == active.size() && s.outputs + s.logicDrops == commands &&
+                   s.completedBroadcasts == broadcasts && s.outstandingTasks == 0 &&
+                   (commands != 0 || s.pendingScopes == 0);
+        });
+        auto done = on(management_, [&] {
+            return gateway_->stop(active.size(), commands, pendingOutput != nullptr);
+        });
+        // The zero deadline of a second observer must not shorten the drain.
+        const auto repeated = gateway_->observeStop();
+        if (active.size() != 0) {
+            GW_CHECK(done.wait_for(0s) == std::future_status::timeout);
+            GW_CHECK(repeated.wait_for(0s) == std::future_status::timeout);
+        }
+        on(logic_, [&] { gateway_->retireLogic(commands); });
+        if (pendingOutput) expectBulk(*pendingOutput);
+        for (auto* peer : active) peer->expectEof();
+        // Received all bytes and FIN, but the peer write halves are still open.
+        if (active.size() != 0) GW_CHECK(done.wait_for(0s) == std::future_status::timeout);
+        for (auto* peer : active) peer->close();
+        GW_CHECK(done.wait_for(7s) == std::future_status::ready);
+        const auto late = gateway_->observeStop();
+        GW_CHECK(repeated.wait_for(0s) == std::future_status::ready);
+        GW_CHECK(late.wait_for(0s) == std::future_status::ready);
+        GW_CHECK(&done.get() == &repeated.get() && &done.get() == &late.get());
+        GW_CHECK(done.get().outcome == net::TcpServerStopOutcome::Drained);
+        GW_CHECK(done.get().initialConnectionCount == active.size());
+        GW_CHECK(done.get().forcedConnectionCount == 0);
+        // Join has completed. All worker notifications precede this final
+        // management barrier. The logic owner is still alive.
+        on(management_, [&] {
+            gateway_->verifyReleased(peers, broadcasts);
+            gateway_.reset();
+        });
+        GW_CHECK(&done.get() == &late.get() && done.get().outcome == net::TcpServerStopOutcome::Drained);
+        std::printf("drain observers=3 initial=%zu forced=0 backlog=%d workerExits=2\n",
+                    done.get().initialConnectionCount, pendingOutput != nullptr);
+        logicThread_.stop();
+        managementThread_.stop();
+    }
+
+private:
+    TestGate gate_;
+    net::EventLoopThread managementThread_, logicThread_;
+    net::EventLoop& management_ = *managementThread_.startLoop();
+    net::EventLoop& logic_ = *logicThread_.startLoop();
+    std::unique_ptr<Gateway> gateway_;
+};
+
+void join(Peer& peer, const std::string& player) {
+    peer.write(wire("JOIN " + player));
+    peer.expect("JOINED " + player);
+}
+
+void owners() {
+    Scenario scenario;
+    Peer a(scenario.address);
+    join(a, "alice");
+    Peer b(scenario.address);
+    join(b, "bob");
+    a.exchange("a1");
+    b.exchange("b1");
+    a.write(wire("CAST 1"));
+    a.expect("CAST 1");
+    b.expect("CAST 1");
+    scenario.drain({&a, &b}, 2, 3, 1);
+}
+
+void framing() {
+    Scenario scenario({.burstBytes = 5 * wire("a1").size()});
+    Peer a(scenario.address);
+    const auto login = wire("JOIN alice");
+    auto partial = [&](std::size_t size) {
+        const auto observed = scenario.wait("partial input", [=](const auto& s) {
+            return s.buffered == size;
+        });
+        GW_CHECK(observed.batches.empty() && observed.submitted == 0 && observed.bound == 0);
+        std::printf("partial buffered=%zu frames=0\n", size);
+    };
+    a.write(login.substr(0, 2));
+    partial(2);
+    a.write(login.substr(2, 5));
+    partial(7);
+    a.write(login.substr(7));
+    a.expect("JOINED alice");
+    Peer b(scenario.address);
+    join(b, "bob");
+    auto burst = [](Peer& peer, const std::string& prefix) {
+        std::string stream;
+        for (int i = 1; i <= 5; ++i) stream += wire(prefix + std::to_string(i));
+        peer.write(stream);
+        for (int i = 1; i <= 5; ++i) peer.expect("REPLY " + prefix + std::to_string(i));
+    };
+    burst(a, "a");
+    burst(b, "b");
+    const auto state = scenario.wait("both bursts", [](const auto& s) { return s.outputs == 10; });
+    const std::vector<std::size_t> expected{1, 2, 2, 1};
+    GW_CHECK(state.batches.size() == 2 && state.buffered == 0);
+    for (const auto& [id, batches] : state.batches) {
+        GW_CHECK(batches == expected && state.continuations.at(id) == 2);
+        std::printf("transport=%llu burst=2/2/1 continuations=2\n",
+                    static_cast<unsigned long long>(id));
+    }
+    for (const auto* payload : {"CAST 11", "CAST 12"}) {
+        b.write(wire(payload));
+        a.expect(payload);
+        b.expect(payload);
+    }
+    scenario.drain({&a, &b}, 2, 12, 2);
+}
+
+void binding() {
+    Scenario scenario({.holdBinding = true});
+    auto pending = [&](Peer& peer, std::string payload) {
+        peer.write(wire("JOIN alice") + wire(payload));
+        const auto s = scenario.wait("held binding", [](const auto& state) {
+            return state.attempt != 0 && state.pendingFrames == 1;
+        });
+        GW_CHECK(s.online == 0 && s.pendingBytes == payload.size() && s.submitted == 0);
+        return s.attempt;
+    };
+    for (int i = 0; i < 3; ++i) {
+        Peer peer(scenario.address);
+        auto attempt = pending(peer, "one");
+        if (i == 0) {
+            peer.close();
+        } else {
+            // Frame count overflows with just five bytes. Byte count
+            // overflows on the second frame while a slot is still available.
+            peer.write(i == 1 ? wire("x") + wire("y") : wire("123456"));
+            peer.finish(true);
+        }
+        auto s = scenario.wait("pending connection retired", [](const auto& state) {
+            return state.connections == 0 && state.baseConnections == 0;
+        });
+        GW_CHECK(s.pendingBytes == 0 && s.pendingFrames == 0 && s.online == 0);
+        GW_CHECK(s.cancelled == static_cast<std::size_t>(i + 1));
+        GW_CHECK(s.frameLimit == (i >= 1 ? 1U : 0U) && s.byteLimit == (i == 2 ? 1U : 0U));
+        scenario.bind(attempt, false);
+    }
+    Peer healthy(scenario.address);
+    const auto attempt = pending(healthy, "good");
+    healthy.write(wire("next"));
+    const auto s = scenario.wait("pending limits", [](const auto& state) {
+        return state.pendingFrames == 2 && state.pendingBytes == 8;
+    });
+    GW_CHECK(s.stale == 3 && s.bound == 0 && s.submitted == 0);
+    scenario.bind(attempt, true);
+    healthy.expect("JOINED alice");
+    healthy.expect("REPLY good");
+    healthy.expect("REPLY next");
+    scenario.drain({&healthy}, 4, 2);
+}
+
+void idle() {
+    Scenario scenario;
+    Peer a(scenario.address);
+    join(a, "alice");
+    Peer b(scenario.address);
+    join(b, "bob");
+    scenario.advance(600ms);
+    a.exchange("a1");
+    b.exchange("b1");
+    scenario.advance(1100ms);  // Both original 1000 ms deadlines have passed.
+    a.exchange("a2");
+    b.exchange("b2");
+    scenario.advance(1800ms);
+    b.exchange("b3");
+    scenario.advance(2200ms, 1);
+    a.finish(true);
+    scenario.wait("one idle removal", [](const auto& s) {
+        return s.online == 1 && s.disconnected == 1;
+    });
+    scenario.advance(2400ms);
+    b.exchange("b4");
+    scenario.drain({&b}, 2, 6);
+}
+
+void replacement(Stage stage) {
+    const bool broadcast = stage == Stage::Plan || stage == Stage::Dispatch;
+    const bool pausedNetwork = stage == Stage::Owner || stage == Stage::Dispatch;
+    Scenario scenario({.stage = stage});
+    Peer old(scenario.address);
+    join(old, "alice");
+    Peer bob(scenario.address);
+    join(bob, "bob");
+    // Complete framing on the replacement connection before pausing any
+    // network worker. It can share the old connection's owner.
+    Peer next(scenario.address);
+    next.write(wire("JOIN alice"));
+    const auto pending = scenario.wait("second JOIN", [=](const auto& s) {
+        return s.attempt != 0 && (stage != Stage::Queued || s.gateEntered);
+    });
+    GW_CHECK(pending.online == 2 && pending.bound == 2 && pending.submitted == 0);
+    if (broadcast) bob.write(wire("CAST old"));
+    else old.write(wire("old"));
+    if (stage == Stage::Dispatch) bob.expect("CAST old");
+    scenario.wait("old work held", [](const auto& s) { return s.readyToReplace; });
+    scenario.bind(pending.attempt, true);
+
+    auto lateDisconnect = [&] {
+        old.finish(true);
+        const auto state = scenario.wait("old transport retired", [](const auto& s) {
+            return s.lateDisconnects == 1 && s.connections == 2 && s.baseConnections == 2;
+        });
+        GW_CHECK(state.bound == 3 && state.online == 2 && state.disconnected == 1);
+    };
+    if (!pausedNetwork) lateDisconnect();
+    scenario.resume(stage);
+    if (pausedNetwork) lateDisconnect();
+    next.expect("JOINED alice");
+    if (stage == Stage::Plan) bob.expect("CAST old");
+
+    scenario.wait("one original cancellation", [=](const auto& s) {
+        if (broadcast) {
+            return s.offlineTargets == 1 && s.completedBroadcasts == 1 && s.outstandingTasks == 0;
+        }
+        return s.logicDrops + s.managementDrops + s.ownerDrops == 1;
+    });
+    next.exchange("new");
+    bob.exchange("healthy");
+    if (broadcast) {
+        bob.write(wire("CAST new"));
+        next.expect("CAST new");
+        bob.expect("CAST new");
+    }
+    scenario.drain({&next, &bob}, 3, broadcast ? 4 : 3, broadcast ? 2 : 0);
+}
+
+void slowReader() {
+    Scenario scenario({.pressure = Pressure::SlowReader});
+    Peer slow(scenario.address, 16 * 1024);
+    join(slow, "slow");
+    Peer healthy(scenario.address);
+    join(healthy, "healthy");
+    slow.write(wire("bulk"));
+    scenario.wait("high water", [](const auto& s) { return s.highWater == 1; });
+    scenario.checkSlowReader(true);
+    for (auto request : {"one", "two", "three"}) healthy.exchange(request);
+    scenario.checkSlowReader(true);
+    expectBulk(slow);
+    scenario.wait("output drained", [](const auto& s) { return s.pendingScopes == 0; });
+    scenario.checkSlowReader(false);
+    slow.exchange("resumed");
+    healthy.exchange("still-live");
+    scenario.drain({&slow, &healthy}, 2, 6);
+}
+
+void queueAdmission() {
+    Scenario scenario({.pressure = Pressure::LogicQueue});
+    Peer healthy(scenario.address);
+    join(healthy, "healthy");
+    Peer rejected(scenario.address);
+    join(rejected, "rejected");
+    scenario.holdLogic();
+    healthy.write(wire("first"));
+    scenario.wait("one command admitted", [](const auto& s) {
+        return s.queueDepth == 1 && s.queueBytes == 5 && s.submitted == 1;
+    });
+    rejected.write(wire("denied"));
+    rejected.finish(true);
+    const auto state = scenario.wait("overloaded peer retired", [](const auto& s) {
+        return s.queueFull == 1 && s.online == 1 && s.disconnected == 1 && s.baseConnections == 1;
+    });
+    GW_CHECK(state.queueDepth == 1 && state.queueBytes == 5 && state.outputs == 0);
+    scenario.releaseLogic();
+    healthy.expect("REPLY first");
+    healthy.exchange("after");
+    scenario.drain({&healthy}, 2, 2);
+}
+
+void emptyDrain() {
+    Scenario scenario;
+    scenario.drain({}, 0, 0);
+}
+
+void idleDrain() {
+    Scenario scenario;
+    Peer alice(scenario.address);
+    join(alice, "alice");
+    Peer bob(scenario.address);
+    join(bob, "bob");
+    scenario.drain({&alice, &bob}, 2, 0);
+}
+
+void outputDrain() {
+    Scenario scenario({.pressure = Pressure::SlowReader});
+    Peer slow(scenario.address, 16 * 1024);
+    join(slow, "slow");
+    Peer healthy(scenario.address);
+    join(healthy, "healthy");
+    slow.write(wire("bulk"));
+    scenario.wait("drain high water", [](const auto& s) { return s.highWater == 1; });
+    scenario.checkSlowReader(true);
+    scenario.drain({&slow, &healthy}, 2, 1, 0, &slow);
+}
+
+void rebindDuringDrain() {
+    Scenario scenario({.stage = Stage::Management, .pressure = Pressure::SlowReader});
+    Peer old(scenario.address);
+    join(old, "alice");
+    Peer slow(scenario.address, 16 * 1024);
+    join(slow, "slow");
+    Peer next(scenario.address);
+    next.write(wire("JOIN alice"));
+    const auto pending = scenario.wait("replacement join", [](const auto& s) {
+        return s.attempt != 0 && s.online == 2;
+    });
+    // Preserve the original reply through both rebind and drain admission.
+    old.write(wire("old"));
+    scenario.wait("original output on M", [](const auto& s) { return s.outputs == 1; });
+    slow.write(wire("bulk"));
+    scenario.wait("original reply and slow reader", [](const auto& s) {
+        return s.highWater == 1 && s.readyToReplace;
+    });
+    scenario.checkSlowReader(true);
+    scenario.bind(pending.attempt, true);
+    old.finish(true);
+    next.expect("JOINED alice");
+    scenario.wait("old TCP and base retired", [](const auto& s) {
+        return s.disconnected == 1 && s.lateDisconnects == 0 && s.baseConnections == 2 && s.online == 2;
+    });
+    next.exchange("fresh");
+    scenario.checkSlowReader(true);
+    scenario.drain({&next, &slow}, 3, 3, 0, &slow);
+}
+
+}  // namespace gateway
+
+static void runScenario(const char* name) {
+    gateway::Peer::beginScenario();
+    const std::string_view scenario = name;
+    std::printf("gateway scenario=%s\n", name);
+    if (scenario == "owners") gateway::owners();
+    else if (scenario == "framing") gateway::framing();
+    else if (scenario == "binding") gateway::binding();
+    else if (scenario == "idle") gateway::idle();
+    else if (scenario == "queued") gateway::replacement(gateway::Stage::Queued);
+    else if (scenario == "handler") gateway::replacement(gateway::Stage::Handler);
+    else if (scenario == "management") gateway::replacement(gateway::Stage::Management);
+    else if (scenario == "owner") gateway::replacement(gateway::Stage::Owner);
+    else if (scenario == "plan") gateway::replacement(gateway::Stage::Plan);
+    else if (scenario == "dispatch") gateway::replacement(gateway::Stage::Dispatch);
+    else if (scenario == "slow-reader") gateway::slowReader();
+    else if (scenario == "queue-tcp") gateway::queueAdmission();
+    else if (scenario == "queue-limits") gateway::logicPressure();
+    else if (scenario == "broadcast-limits") gateway::broadcastPressure();
+    else if (scenario == "handoff") gateway::handoffPressure();
+    else if (scenario == "drain-empty") gateway::emptyDrain();
+    else if (scenario == "drain-idle") gateway::idleDrain();
+    else if (scenario == "drain-output") gateway::outputDrain();
+    else if (scenario == "timeout") gateway::forcedStop(false);
+    else if (scenario == "upgrade") gateway::forcedStop(true);
+    else if (scenario == "pending-stop") gateway::pendingStop();
+    else if (scenario == "rebind-stop") gateway::rebindDuringDrain();
+    else if (scenario == "interrupted") gateway::interruptedStop();
+    else GW_CHECK(false && "unknown gateway scenario");
+    std::printf("gateway finished=%s\n", name);
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    gamenet::net::sockets::ensureInitialized();
+    if (argc == 2) {
+        runScenario(argv[1]);
+        return 0;
+    }
+    // The driver supplies the installed project's full CTest selection.
+    // Finish every cycle in this process, even after crossing the deadline.
+    GW_CHECK(argc >= 4 && std::string_view(argv[1]) == "--mixed");
+    const std::string_view duration(argv[2]);
+    unsigned seconds{};
+    const auto parsed = std::from_chars(duration.data(), duration.data() + duration.size(), seconds);
+    GW_CHECK(parsed.ec == std::errc{} && parsed.ptr == duration.data() + duration.size() && seconds > 0);
+    using namespace std::chrono;
+    const auto started = steady_clock::now();
+    const auto count = static_cast<std::size_t>(argc - 3);
+    for (std::size_t round = 0; ; ++round) {
+        std::printf("mixed cycle=%zu\n", round + 1);
+        for (std::size_t i = 0; i < count; ++i) runScenario(argv[3 + (i + round) % count]);
+        const auto elapsed = steady_clock::now() - started;
+        std::printf("mixed completed=%zu elapsed_ms=%lld\n", round + 1,
+                    static_cast<long long>(duration_cast<milliseconds>(elapsed).count()));
+        if (elapsed >= std::chrono::seconds(seconds)) break;
+    }
+}

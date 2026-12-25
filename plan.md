@@ -1,5 +1,29 @@
 # game-net-core 执行计划：HP0–HP8、callback RPC 与可选 TLS
 
+## GW5 游戏网关综合稳定性与合入前验收
+
+[验收步骤](docs/development/gw5-acceptance.md)覆盖 GW5-01 和 GW5-02。按同一候选提交复核双端 Debug、Release 和 Linux 消毒器，分别执行 50 轮完整回归与单进程 30 分钟混合运行。逐项校验回执身份、换代、终态、资源清算和反向对照。合入建议以独立复审、API 和实际远端 CI 为准。HP0 保持暂停。
+
+## GW4 并发停服与资源收敛
+
+[八项停服回归](docs/development/gw4-concurrent-shutdown.md)覆盖 GW4-01 至 GW4-04。分别核对排空、期限强关、立即升级、回调停服及析构中断，验证换代和慢读交叠时各层资源释放。后续 GW5 在同一候选提交上做跨平台综合回归、长时间混合运行和证据复核。HP0 保持暂停。
+
+## GW3 背压与过载隔离
+
+[五项过载回归](docs/development/gw3-backpressure.md)覆盖 GW3-01 至 GW3-04。按连接、逻辑队列、广播和跨线程投递分别验证压力触发、健康连接进展、拒绝归因与恢复清理。HP0 保持暂停。
+
+## GW2 玩家重连与会话换代一致性
+
+[六项换代回归](docs/development/gw2-session-replacement.md)覆盖 GW2-01 至 GW2-03。继续使用 GW1 安装包消费者，分别核对旧命令、处理中的结果、迟到离线和广播目标的撤销。HP0 保持暂停。
+
+## GW1 真实 TCP 游戏网关最小闭环
+
+[独立安装包消费者](docs/development/gw1-gateway-consumer.md)覆盖 GW1-01 至 GW1-04。两端 Release 工作流保留四个原始场景、默认套件与原安装包检查。此阶段使用受控的本地回环场景，未引入生产网关接口。HP0 保持暂停。
+
+## GW0 游戏网关生命周期与端到端验收设计
+
+以 NS8 合入点 `4da3cfb` 为起点，先核对[停服结果契约](intents/modules/graceful_shutdown.intent.md)和[管线使用方约束](intents/usecases/game_server_pipeline_demo.intent.md)，再按[调用链与验收矩阵](docs/development/gw0-gateway-lifecycle.md)推进。GW0 仅收尾停服观察者与定时器回归并确定后续验收方式。独立安装包消费者从 GW1 开始。HP0 保持暂停。
+
 ## 2026-12-01 网络核心工程检查点
 
 恢复时先读[本阶段交接](docs/development/2026-12-01-network-core-checkpoint.md)，再核对所在分支和远端 main。此次以 #45 合入点为基准，按“回调批次零进展清算 → TCP 真实消费者 → 原生性能复算”验收。交接中列有各项结果、原件和下一次启动的条件。

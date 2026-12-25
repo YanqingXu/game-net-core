@@ -399,7 +399,20 @@ be `success`, and recomputes every byte count and SHA-256 declared by each
 producer manifest. It parses the inventory and JUnit rather than trusting file
 presence: five jobs must execute 141 tests, TSan must execute the exact 113-test
 `threading` selection from the 141-test inventory, and Linux Debug plus both
-Windows jobs must each execute exactly one installed-package consumer test.
+Windows jobs must each execute the two default installed-package consumer tests.
+Linux Release and Windows Release also run the [GW1 TCP gateway](gw1-gateway-consumer.md),
+[GW2 replacement scenarios](gw2-session-replacement.md),
+[GW3 overload scenarios](gw3-backpressure.md) and
+[GW4 shutdown scenarios](gw4-concurrent-shutdown.md)
+from a separate temporary project. Each keeps `gateway/junit.xml` and
+`gateway/ctest.log`. The aggregate command uses `--require-gateway` to check
+all 23 named cases and execution status on both platforms. Without that
+flag, archived runs can omit both reports or supply matching sets of four
+GW1, ten GW2 or fifteen GW3 cases. One-sided or mixed-version reports always fail.
+The [GW5 trace checker](gw5-acceptance.md) also validates each current
+consumer report in its producer job, including negative controls derived
+from the real replacement and broadcast trace. The longer local endurance
+checks are separate from this workflow.
 The resulting `gamenet.ci_evidence_set.v1` manifest includes each producer
 manifest hash and is uploaded for 7 days as:
 

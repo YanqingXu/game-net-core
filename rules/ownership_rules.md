@@ -538,8 +538,10 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   metadata; neither creates ownership of the callback's captured targets
 - DeadlineQueue owns only key/generation/deadline bucket metadata. Returned
   expirations are values and own no connection, session, callback, or EventLoop
-- TcpServer owns its graceful-stop coordination state; returned shared futures
-  observe the terminal result but do not own TcpServer
+- TcpServer owns its graceful-stop coordination state. Returned shared futures
+  own neither TcpServer nor its callback dependencies. ServerDestroyed can be
+  observed before worker join. Keep worker dependencies through destructor
+  return and base-loop cancellation state through its own final drain
 - The base owner retires the graceful drain timer at completion, immediate
   escalation or destruction. An outstanding future does not require the
   timer callback to remain registered
@@ -715,6 +717,16 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
   SessionManager, PlayerSession, endpoint, EventLoop or business object
 - Pipeline connection state owns pending-auth frames and one immutable current
   binding; queued commands own value copies of that binding
+- Copy the old binding before replacement. The same PlayerSession view may
+  reflect the new transport afterwards. Retire the old client by transport id
+  only. A retained reply or plan owns its original target until settlement.
+- The gateway retains cleanup responsibility for a rejected handoff. Retire
+  the transport index on management even if its normal offline post failed.
+  Only admitted session posts transfer an obligation to deliver a result.
+- Gateway stop retains the logic owner through batch settlement, broadcast
+  progress through terminal delivery or drop, and peer readers through the
+  last admitted frame. Keep independent output budget and exit witnesses for
+  teardown interrupted by server destruction. Never query a destroyed facade.
 - Broadcast plans temporarily share endpoint/payload ownership. Dispatcher
   reservations own accounting obligations in owner-task -> owner-byte ->
   global-byte order until queue rollback or endpoint-loop task completion, and
