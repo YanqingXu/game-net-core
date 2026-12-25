@@ -6,6 +6,7 @@
 
 #include <gamenet/core/net/EventLoopThread.h>
 
+#include <charconv>
 #include <future>
 #include <initializer_list>
 
@@ -414,12 +415,10 @@ void rebindDuringDrain() {
 
 }  // namespace gateway
 
-int main(int argc, char** argv) {
-    GW_CHECK(argc == 2);
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    gamenet::net::sockets::ensureInitialized();
-    const std::string_view scenario = argv[1];
-    std::printf("gateway scenario=%s\n", argv[1]);
+static void runScenario(const char* name) {
+    gateway::Peer::beginScenario();
+    const std::string_view scenario = name;
+    std::printf("gateway scenario=%s\n", name);
     if (scenario == "owners") gateway::owners();
     else if (scenario == "framing") gateway::framing();
     else if (scenario == "binding") gateway::binding();
@@ -444,4 +443,32 @@ int main(int argc, char** argv) {
     else if (scenario == "rebind-stop") gateway::rebindDuringDrain();
     else if (scenario == "interrupted") gateway::interruptedStop();
     else GW_CHECK(false && "unknown gateway scenario");
+    std::printf("gateway finished=%s\n", name);
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    gamenet::net::sockets::ensureInitialized();
+    if (argc == 2) {
+        runScenario(argv[1]);
+        return 0;
+    }
+    // The driver supplies the installed project's full CTest selection.
+    // Finish every cycle in this process, even after crossing the deadline.
+    GW_CHECK(argc >= 4 && std::string_view(argv[1]) == "--mixed");
+    const std::string_view duration(argv[2]);
+    unsigned seconds{};
+    const auto parsed = std::from_chars(duration.data(), duration.data() + duration.size(), seconds);
+    GW_CHECK(parsed.ec == std::errc{} && parsed.ptr == duration.data() + duration.size() && seconds > 0);
+    using namespace std::chrono;
+    const auto started = steady_clock::now();
+    const auto count = static_cast<std::size_t>(argc - 3);
+    for (std::size_t round = 0; ; ++round) {
+        std::printf("mixed cycle=%zu\n", round + 1);
+        for (std::size_t i = 0; i < count; ++i) runScenario(argv[3 + (i + round) % count]);
+        const auto elapsed = steady_clock::now() - started;
+        std::printf("mixed completed=%zu elapsed_ms=%lld\n", round + 1,
+                    static_cast<long long>(duration_cast<milliseconds>(elapsed).count()));
+        if (elapsed >= std::chrono::seconds(seconds)) break;
+    }
 }

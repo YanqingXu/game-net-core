@@ -126,8 +126,8 @@ access private test hooks, or add a dependency to Core.
   work, broadcast reservations and connection output independently. The
   network stop future cannot establish completion of the other layers.
 
-The standalone `tests/cmake/gateway_install_consumer` isolates each scenario
-in its own process. GW1-01 checks actual connection owners and command execution on a
+The standalone `tests/cmake/gateway_install_consumer` normally isolates each
+scenario in its own process. GW1-01 checks actual connection owners and command execution on a
 fourth thread. GW1-02 synchronizes partial prefix and payload observations,
 forces a bounded multi-frame push and checks both reply and broadcast streams.
 GW1-03 delays binding without blocking a loop, replays completion after
@@ -168,6 +168,14 @@ queue discard, session indexes and broadcast targets independently.
 Callbacks may initiate stop, but defer destruction to a later management
 turn. For an interrupted drain retain external witnesses until the destructor
 returns and management has processed its own remaining cleanup.
+
+GW5 also exercises complete cycles in one process per platform. Only the
+external coordinator advances the cycle after all scenario owners retire.
+Recreate fixtures and restart peer ordinals at each scenario boundary.
+Keep peer receipts independent of send admission and identify them by
+cycle, scenario, peer and sequence. Match each binding to its original
+transport and generation through cancellation or completion. Reject an
+incomplete cycle even if the requested duration has elapsed.
 
 ## Verification
 

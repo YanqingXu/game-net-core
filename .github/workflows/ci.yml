@@ -141,6 +141,7 @@ jobs:
           python3 tests/cmake/test_experimental_io_uring_install_contract.py
           python3 tests/cmake/test_release_safe_tests.py
           python3 tests/ci/test_workflow_jobs.py
+          python3 tests/ci/test_gateway_traces.py
           python3 tests/ci/test_linux_ci_build.py
           python3 tests/ci/test_long_soak_workflow.py
           python3 tests/ci/test_core_benchmark_workflow.py

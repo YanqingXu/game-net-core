@@ -1,5 +1,9 @@
 # game-net-core 执行计划：HP0–HP8、callback RPC 与可选 TLS
 
+## GW5 游戏网关综合稳定性与合入前验收
+
+[验收步骤](docs/development/gw5-acceptance.md)覆盖 GW5-01 和 GW5-02。按同一候选提交复核双端 Debug、Release 和 Linux 消毒器，分别执行 50 轮完整回归与单进程 30 分钟混合运行。逐项校验回执身份、换代、终态、资源清算和反向对照。合入建议以独立复审、API 和实际远端 CI 为准。HP0 保持暂停。
+
 ## GW4 并发停服与资源收敛
 
 [八项停服回归](docs/development/gw4-concurrent-shutdown.md)覆盖 GW4-01 至 GW4-04。分别核对排空、期限强关、立即升级、回调停服及析构中断，验证换代和慢读交叠时各层资源释放。后续 GW5 在同一候选提交上做跨平台综合回归、长时间混合运行和证据复核。HP0 保持暂停。

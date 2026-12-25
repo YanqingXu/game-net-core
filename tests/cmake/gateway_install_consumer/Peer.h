@@ -23,6 +23,10 @@ inline std::string wire(std::string_view payload) {
 
 class Peer {
 public:
+    // Only the external coordinator constructs peers. This ordinal refers
+    // to the actual receiving socket, independently of server telemetry.
+    static void beginScenario() { peerCount_ = 0; }
+
     explicit Peer(const net::InetAddress& address, int receiveBuffer = 0)
         : socket_(::socket(address.family(), SOCK_STREAM, IPPROTO_TCP)) {
         GW_CHECK(socket_ != net::kInvalidSocket);
@@ -72,8 +76,13 @@ public:
             offset += static_cast<std::size_t>(n);
         }
         GW_CHECK(received == expected);
-        if (payload.size() > 128) std::printf("peer received frame bytes=%zu\n", received.size());
-        else std::printf("peer received %.*s\n", static_cast<int>(payload.size()), payload.data());
+        if (payload.size() > 128) {
+            std::printf("peer received frame bytes=%zu peer=%zu sequence=%zu\n",
+                        received.size(), ordinal_, ++sequence_);
+        } else {
+            std::printf("peer received %.*s peer=%zu sequence=%zu\n",
+                        static_cast<int>(payload.size()), payload.data(), ordinal_, ++sequence_);
+        }
     }
 
     void exchange(std::string_view payload) {
@@ -102,6 +111,9 @@ public:
     }
 
 private:
+    inline static std::size_t peerCount_{};
+    const std::size_t ordinal_{++peerCount_};
+    std::size_t sequence_{};
     net::SocketFd socket_;
 };
 

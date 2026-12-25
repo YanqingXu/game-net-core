@@ -314,6 +314,7 @@ bool Gateway::finishBinding(Id id) {
     GW_CHECK(server_.tryMarkConnectionAuthenticated(connection) == PostResult::Accepted);
     client.binding = bound.session->binding();
     GW_CHECK(client.binding.tracked() && client.binding.isCurrent());
+    record("bound", client.binding, 0, 0);
     GW_CHECK(sessions_.findByPlayer(client.player) == bound.session);
     GW_CHECK(sessions_.findByTransport({id}) == bound.session);
     client.phase = Phase::Online;

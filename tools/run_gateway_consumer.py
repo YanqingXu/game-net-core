@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from verify_ci_evidence_set import verify_gateway_junit
+from verify_gateway_traces import verify_report
 
 SOURCE = Path(__file__).resolve().parents[1] / "tests/cmake/gateway_install_consumer"
 
@@ -75,7 +75,8 @@ def main() -> None:
         if junit.exists():
             shutil.copyfile(junit, evidence / "junit.xml")
         result.check_returncode()
-        verify_gateway_junit(junit)
+        verify_report(junit)
+        print("Gateway traces verified. Duplicate receipt, wrong generation and missing terminal rejected.")
 
 
 if __name__ == "__main__":

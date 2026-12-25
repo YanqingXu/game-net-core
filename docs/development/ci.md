@@ -409,6 +409,10 @@ from a separate temporary project. Each keeps `gateway/junit.xml` and
 all 23 named cases and execution status on both platforms. Without that
 flag, archived runs can omit both reports or supply matching sets of four
 GW1, ten GW2 or fifteen GW3 cases. One-sided or mixed-version reports always fail.
+The [GW5 trace checker](gw5-acceptance.md) also validates each current
+consumer report in its producer job, including negative controls derived
+from the real replacement and broadcast trace. The longer local endurance
+checks are separate from this workflow.
 The resulting `gamenet.ci_evidence_set.v1` manifest includes each producer
 manifest hash and is uploaded for 7 days as:
 

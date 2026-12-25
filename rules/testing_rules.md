@@ -1,5 +1,16 @@
 # testing_rules.md
 
+## GW5
+
+Use one candidate for the Windows IOCP and Linux epoll Debug and Release
+suites and the installed consumers. Add Linux sanitizer runs. Repeat every
+Release scenario 50 times per platform. Separately run at least 30 minutes
+per platform in one process, rotating the complete scenario set. Count only
+finished cycles and verify the monotonic duration and all scenario records.
+Negative controls must detect duplicate receipts, changed generations and
+missing terminal events in otherwise successful evidence. Keep the isolated
+CTest inventory unchanged.
+
 ## GW4
 
 Run empty, idle and backlogged drains, timeout and immediate escalation,
