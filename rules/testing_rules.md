@@ -17,6 +17,13 @@ over three strictly increasing transitions. Reject page probes as formal
 builds. Exercise independent page and storage controls in
 `tests/ci/test_gateway_pages.py` and `tests/ci/test_gateway_soak.py`.
 
+During replay require both classes to release slots and matching bytes
+between load and quiet. Reconcile cumulative peaks separately from the
+largest live connection. Require the coordinator's actual receipt order
+and all temporary terminal events before reclamation. Preserve independent
+worker and logic log interleavings. For page diagnostics check the tick
+schedule and persistent thread identities across the online interval.
+
 ## OL4.1
 
 Use a separate opt-in Windows diagnostic build for paired output allocation

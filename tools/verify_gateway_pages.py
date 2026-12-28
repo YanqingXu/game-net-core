@@ -39,24 +39,40 @@ def numbers(line, prefix):
 def observations(lines, pid, waves, ticks, bounded, rows):
     policy = registration("Windows", "0"*64, False, bounded)
     stats = dict(slots=0, quiet=[[] for _ in range(ticks)])
-    identity = None
+    last_thread = 0
+    persistent = set()
+    previous_ms = wave_start = 0
+    final = (ticks+1)*waves+1
     for line in lines:
         if not line.startswith("pages "):
             require(not line.startswith("ol4 "), "unpaired diagnostic ticket")
             yield line
             continue
         ticket, process, page, root, *threads = numbers(line.strip(), "pages begin ")
-        require(ticket == len(rows) and pid == process and page == 4096 and root > 0 and
-                0 < len(set(threads)) == len(threads) <= 32 and min(threads) > 0, "page identity")
-        if identity is None:
-            identity = root
-        require(root == identity, "heap allocation changed")
+        # PageProbe registers the default heap first. Thread ordinals are
+        # issued once per (tid, creation time), in order of first sight.
+        minimum = 1 if ticket == final else 5
+        require(ticket == len(rows) <= final and pid == process > 0 and page == 4096 and root == 1 and
+                minimum <= len(set(threads)) == len(threads) <= 32 and
+                min(threads) > 0 and max(threads) <= 256, "page identity")
+        for thread in threads:
+            if thread > last_thread:
+                require(thread == last_thread+1, "invalid thread lifetime")
+                last_thread = thread
+            else:
+                require(rows and thread in rows[-1].threads, "resurrected thread lifetime")
+        # Coordinator, management, logic and two workers persist until
+        # drain. At least the original coordinator survives the end ticket.
+        if ticket == 0:
+            persistent.update(threads)
+        persistent.intersection_update(threads)
+        require(len(persistent) >= minimum, "missing persistent threads")
         total = 0
         ends, spans, home, guards = {}, [], set(), set()
         row = take(lines)
         while row.startswith("pages range "):
             region, first, count, guard = numbers(row, "pages range ")
-            require(region and guard in (0, 1) and first >= ends.get(region, 0) and
+            require(1 <= region <= 4096 and guard in (0, 1) and first >= ends.get(region, 0) and
                     0 < count <= 32768-total, "invalid committed range")
             total += count
             ends[region] = first+count
@@ -73,13 +89,20 @@ def observations(lines, pid, waves, ticks, bounded, rows):
         raw = take(lines)
         wave, tick = divmod(ticket-1, ticks+1) if ticket else (-1, 0)
         kind = "start" if not ticket else "end" if wave == waves else "quiet" if tick else "load"
-        match = re.fullmatch(rf"ol4 sample={ticket} point={kind} ms=\d+(.*)", raw)
+        match = re.fullmatch(rf"ol4 sample={ticket} point={kind} ms=(\d+)(.*)", raw)
         require(match, "unpaired diagnostic checkpoint")
-        values = {}
+        ms = int(match[1])
+        if kind == "load":
+            wave_start = previous_ms
+        interval = 500 if ticks == 2 else policy["tick_ms"]
+        require(ms >= previous_ms and (not tick or ms-wave_start >= tick*interval),
+                "invalid diagnostic clock")
+        previous_ms = ms
+        values = dict(private=private)
         if kind != "end":
-            resources(match[1], policy, stats, values, kind, tick, wave+1)
+            resources(match[2], policy, stats, values, kind, tick, wave+1)
         else:
-            require(not match[1], "unexpected end data")
+            require(not match[2], "unexpected end data")
         heap = tuple(values.get(k) for k in ("heap_allocated", "heap_committed"))
         rows.append(Snapshot(ticket, frozenset(threads), frozenset(home), tuple(sorted(spans)),
                              sum(n*page for r, _, n, _ in spans if r in guards),

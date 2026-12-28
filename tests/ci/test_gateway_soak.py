@@ -5,6 +5,7 @@
 
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -99,6 +100,13 @@ def controls(source):
             lines[i] = lines[i].replace(before, after, 1)
             check(reason, lines)
 
+        def field(prefix, key, value, reason):
+            lines = original.copy()
+            i = index(prefix)
+            lines[i] = re.sub(rb" "+key+rb"=[0-9/]+", b" "+key+b"="+value, lines[i])
+            require(lines[i] != original[i], "inactive field control")
+            check(reason, lines)
+
         check("server start", original[:1]+original)
         check("missing or oversized", original[:-1])
         i = index(b"peer received CAST ")
@@ -106,9 +114,30 @@ def controls(source):
         replace(b"rebound ", b"generation=", b"generation=9", "pressure order")
         replace(b"ol4 sample=2 ", b"output=0/", b"output=1/", "pending output")
         replace(b"ol4 sample=2 ", b"observer=8/0", b"observer=8/1", "observer retention")
+        field(b"ol4 sample=1 ", b"observer", b"40/32/0/1/40/0/0", "observer retention")
+        field(b"ol4 sample=2 ", b"queuePeak", b"0/0", "budget high water")
+        field(b"ol4 sample=2 ", b"outputPeak", b"25/0/0/0", "budget high water")
+        field(b"ol4 sample=4 ", b"queuePeak", b"1/4", "budget high water")
+        if b"heap=" in original[index(b"ol4 sample=2 ")]:
+            field(b"ol4 sample=2 ", b"heap", b"1/1", "heap")
+            bad = series.copy()
+            i = next(i for i, line in enumerate(bad) if json.loads(line)["ticket"] == 2)
+            sample = json.loads(bad[i])
+            sample["values"]["private"] = 1
+            bad[i] = json.dumps(sample).encode()+b"\n"
+            check("private commit", native=bad)
         if "storage" in json.loads((directory/"policy.json").read_bytes()):
             replace(b"ol4 sample=1 ", b" storage=", b" lost=", "storage ledger")
             replace(b"ol4 sample=2 ", b" storage=", b" storage=999", "storage bounds")
+            # Internally plausible, constant occupancy that never releases
+            # the temporary burst, even at the second warm-up baseline.
+            held = re.search(rb" storage=[0-9/]+", original[index(b"ol4 sample=1 ")]).group()
+            check("storage recovery", [re.sub(rb" storage=[0-9/]+", held, row) for row in original])
+            a, b, x, y, p, q = map(int, held.split(b"=")[1].split(b"/"))
+            # One released slot in each class cannot account for just
+            # one byte, even if both remaining totals appear in range.
+            field(b"ol4 sample=2 ", b"storage",
+                  f"{a-1}/{b-1}/{x-1}/{y-1}/{p}/{q}".encode(), "storage recovery")
             lines = original.copy()
             j = index(b"ol4 sample=8 ")
             prefix, ledger = lines[j].split(b" storage=")
@@ -122,6 +151,17 @@ def controls(source):
         replace(b"ol4 sample=2 ", b"queue=0/", b"queue=1/", "unsettled logical resources")
         replace(b"ol4 sample=2 ", b" ms=", b" ms=9", "clock disagreement")
         replace(b"ol5 reclaimed=", b"witnesses=0", b"witnesses=1", "lifecycle")
+        lines = original.copy()
+        lines.insert(index(b"ol5 wave=1")+1, lines.pop(index(b"ol5 reclaimed=")))
+        check("reclamation order", lines)
+        lines = original.copy()
+        lines.insert(index(b"peer received CAST "), lines.pop(index(b"ol5 reclaimed=")))
+        check("reclamation order", lines)
+        lines = original.copy()
+        a = index(b"peer received REPLY G1001-1 ")
+        b = index(b"peer received REPLY G1001-30 ")
+        lines.insert(b, lines.pop(a))
+        check("coordinator receipt order", lines)
         replace(b"drain ", b"forced=0", b"forced=1", "drain outcome")
         replace(b"broadcast-accepted ", b"sequence=1", b"sequence=2", "pressure order")
         replace(b"peer received CAST ", b"peer=1 ", b"peer=8 ", "pressure order")
@@ -135,6 +175,11 @@ def controls(source):
         row["us"] += 126000
         late[i] = json.dumps(row).encode()+b"\n"
         check("periodic gap", native=late)
+        missing = series.copy()
+        row = json.loads(missing[i])
+        row["values"]["threads"] = 1
+        missing[i] = json.dumps(row).encode()+b"\n"
+        check("missing threads", native=missing)
         # A valid interleaving has handler before the admitted log entry.
         indices = [next(i for i, line in enumerate(original) if line.startswith(stage)
                         and b" request=1 " in line) for stage in (b"admitted ", b"handler ", b"output ")]

@@ -19,6 +19,8 @@ from verify_gateway_resources import LIMITS, bounded, check_series
 from verify_gateway_traces import TraceError, require
 
 RESIDENTS = range(1, 9)
+FRAME_BYTES = 4*1024*1024+4
+JOIN_BYTES = 192*(512+2048)
 
 
 class Stream:
@@ -132,7 +134,10 @@ class Stream:
             ordered(rows, self.receipts[old][-1], self.event("bound", new), revoked, rebound,
                     self.event("old-close", old))
             self.command(rows, new, f"R{label}-{i}")
-        self.events.append(f"ol5 reclaimed={34*wave} rebounds={2*wave} witnesses=0 guestIndexes=0")
+        reclaimed = f"ol5 reclaimed={34*wave} rebounds={2*wave} witnesses=0 guestIndexes=0"
+        require(reclaimed in rows, "missing lifecycle reconciliation")
+        boundary = rows.index(reclaimed)
+        self.events.append(reclaimed)
         close = {}
         budgets, holds, high, resets = [], [], [], []
         for line in rows:
@@ -159,6 +164,7 @@ class Stream:
             stage = "reset" if i == 1 else "old-close" if i in (2, 32) else "peer-eof"
             self.events += [line, self.event(stage, peer)]
             ordered(rows, self.receipts[peer][-1], line, self.event(stage, peer))
+            require(rows.index(self.event(stage, peer)) < boundary, "reclamation order")
         require([item[0] for item in holds] == [1, 1, 0], "pause/resume order")
         same = 1 if self.owners[first] == self.owners[1] else 2
         owner = f"ol3 slow={first} owner={self.owners[first]} same={same} other={3-same}"
@@ -167,10 +173,12 @@ class Stream:
             check_budgets(chunk, bool(paused))
             self.events += [*chunk, owner, line]
         self.events += resets + high
-        ordered(rows, high[0], holds[0][1], "<load>", *pings, holds[1][1], frame, holds[2][1],
-                self.receipts[first][-1], resets[0])
+        ordered(rows, self.receipts[first+31][0], high[0], holds[0][1], "<load>", *pings,
+                holds[1][1], frame, holds[2][1], self.receipts[first][-1],
+                self.receipts[first+31][-1], resets[0])
         ordered(rows, self.event("reset", first+1), self.event("bound", first+32))
         self.events.append("<load>")
+        return boundary
 
     def reconcile(self, rows, wave, tick):
         self.sizes, self.events, self.receipts = Counter(), [], defaultdict(list)
@@ -180,7 +188,7 @@ class Stream:
         if wave:
             label = str(1000+wave)
             if tick == 1:
-                self.guests(rows, wave, first, label)
+                reclaimed = self.guests(rows, wave, first, label)
             suffix = label+"-"+str(100+tick)
             for peer in RESIDENTS:
                 self.command(rows, peer, f"PING {suffix}-{peer-1}")
@@ -189,19 +197,30 @@ class Stream:
                               f"online live=8 retired={34*wave} commands={self.requests} broadcasts={self.casts} "
                               "cancelled=0 pending=0 bytes=0 timers=0"], "resident settlement")
         actual, reads, receipts = [], Counter(), defaultdict(list)
+        order = []
         for row in rows[:-10]:
             if match := re.fullmatch(r"read transport=(\d+) bytes=([1-9]\d*)", row):
                 reads[int(match[1])] += int(match[2])
             elif match := re.fullmatch(r"peer received .+ peer=(\d+) sequence=\d+", row):
-                receipts[int(match[1])].append(row)
+                peer = int(match[1])
+                receipts[peer].append(row)
+                order.append(peer)
             else:
                 actual.append(row)
         require(self.sizes == reads, "input size mismatch")
         require(self.receipts == receipts, "missing, duplicated or misdirected receipt")
         require(Counter(actual) == Counter(self.events), "lifecycle or command mismatch")
+        # Peer::expect is synchronous on one coordinator. Worker acceptances
+        # and handler/admission logs remain independent of this read order.
+        expected = list(RESIDENTS) if not wave else [*RESIDENTS, *RESIDENTS]
         if tick == 1:
+            guests = range(first, first+32)
+            expected = [*guests, *RESIDENTS, first, *guests, first+32, first+32,
+                        first+33, first+33, *expected]
+            require(rows.index(receipts[8][-1]) < reclaimed, "reclamation order")
             for peer in new:
                 del self.binding[peer], self.owners[peer], self.sequence[peer]
+        require(order == expected, "coordinator receipt order")
 
     def drain(self, lines, waves):
         peers = 8 + 34*waves
@@ -238,6 +257,12 @@ def samples(rows, run, profile, stats):
             stats["peak"][key] = max(stats["peak"][key], values[key])
         if seq == 0:
             origin = us
+        # Once the last quiet ticket is acknowledged, the four loop
+        # threads and the resident frame can disappear during drain.
+        if ticket < final:
+            require(values["threads"] >= 5, "missing threads")
+            if profile["system"] == "Windows":
+                require(values["private"] >= FRAME_BYTES, "missing private commit")
         if row["ticket"] == -1:
             periodic += 1
             delay = us-origin-periodic*period
@@ -245,7 +270,6 @@ def samples(rows, run, profile, stats):
             stats["max_delay_us"] = max(stats["max_delay_us"], delay)
             continue
         require(row["ticket"] == ticket and us-origin < (periodic+1)*period, "missing sample")
-        require(ticket == final or values["threads"] >= 5, "missing threads")
         ticket += 1
         yield us, values
     require(periodic and ticket == final+1, "incomplete samples")
@@ -266,14 +290,24 @@ def resources(raw, profile, stats, values, kind, tick, wave):
         prior = stats.get("storage_peak", [0, 0])
         require(a <= p <= 192 and b <= q <= 192 and p >= prior[0] and q >= prior[1]
                 and 192*a <= x <= 512*a and 513*b <= y <= 2048*b, "storage bounds")
-        stats["storage_peak"] = [p, q]
         if load:
             require(min(a, b) >= 32, "inactive storage")
-        elif wave >= profile["warmup"]:
-            require(slots[:4] == stats.setdefault("storage_baseline", slots[:4]), "storage retention")
+            stats["storage_load"] = slots[:4]
+        else:
+            # Admission has closed. Neither slab may gain a new peak,
+            # and temporary slots and requested bytes must fall together.
+            da, db, dx, dy = (held-v for v, held in zip(slots[:4], stats["storage_load"]))
+            require([p, q] == prior and da > 0 and db > 0 and
+                    192*da <= dx <= 512*da and 513*db <= dy <= 2048*db, "storage recovery")
+            if wave >= profile["warmup"]:
+                require(slots[:4] == stats.setdefault("storage_baseline", slots[:4]), "storage retention")
+        stats["storage_peak"] = [p, q]
+        if "private" in values:
+            require(values["private"] >= FRAME_BYTES+JOIN_BYTES, "missing private commit")
     if kind == "quiet" and profile["system"] == "Windows":
         heap = data.pop("heap", [])
-        require(len(heap) == 2 and 0 < heap[0] <= heap[1] <= profile["caps"]["private"], "heap")
+        minimum = FRAME_BYTES + (JOIN_BYTES if "storage" in profile else 0)
+        require(len(heap) == 2 and minimum <= heap[0] <= heap[1] <= profile["caps"]["private"], "heap")
         values.update(heap_allocated=heap[0], heap_committed=heap[1])
     require(data.keys() == {"live", "input", "queue", "cast", "output", "observer", "phase", *LIMITS},
             "resource schema")
@@ -284,7 +318,10 @@ def resources(raw, profile, stats, values, kind, tick, wave):
             bounded(pending, data["outputPeak"]), "pending output")
     obs = data["observer"]
     maps = 8 if tick or wave > 1 else 0
-    require(len(obs) == 7 and 0 < obs[3] <= profile["max_slots"] and
+    # Capacities cover the two transport witness vectors plus player,
+    # guest and progress entries. Pruning clears entries, not capacity.
+    require(len(obs) == 7 and 2*obs[0]+obs[4]+obs[1]+obs[2] <= obs[3] <= profile["max_slots"] and
+            obs[3] >= stats["slots"] and
             obs[:3] == ([40, 32, 0] if load else [8, 0, 0]) and
             obs[4:] == [40 if load else 8, maps, maps], "observer retention")
     stats["slots"] = max(stats["slots"], obs[3])
@@ -297,7 +334,14 @@ def resources(raw, profile, stats, values, kind, tick, wave):
     limits = dict(queuePeak=[32, 246], castPeak=[1, 68, 2, 136], outputPeak=LIMITS["outputPeak"])
     for key, limit in limits.items():
         peak = data[key]
-        require(len(peak) == len(limit) and bounded(peak, limit), "budget high water")
+        # Only the peak over currently live connections can decrease.
+        begin = int(key == "outputPeak")
+        require(len(peak) == len(limit) and bounded(peak, limit) and
+                bounded(stats.get(key, peak)[begin:], peak[begin:]), "budget high water")
+        if key == "queuePeak" and wave:
+            require(peak[0] and peak[1] >= 4, "budget high water")
+        if key == "outputPeak":
+            require(min(peak) > 0, "budget high water")
         if key == "castPeak" and maps:
             require(peak == limit, "missing eight-way dispatch")
     for key in [*limits, "phase"]:
@@ -390,6 +434,7 @@ def replay(log, series, run, profile):
     # Keep the whole lifecycle report on a trend rejection. A completed
     # capture and even a successful drain are insufficient for acceptance.
     stats["violations"] = trend_violations(profile, stats["quiet"], stats["slots"])
+    stats.pop("storage_load", None)
     count = waves-profile["warmup"]
     stats.update(measured_ms=elapsed, external_us=external, waves=count, lifecycles=count*34,
                  replacements=count*2, resets=count, broadcasts=count*ticks,
