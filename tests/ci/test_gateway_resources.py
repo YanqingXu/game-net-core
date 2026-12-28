@@ -54,14 +54,23 @@ def test_policy() -> None:
     require(len(failures) == 2 and failures[0].startswith("cast fds quiet ceiling") and
             failures[1].startswith("expiry rss sustained growth"), "masked phase or late growth")
 
-    def validate(changed: list) -> None:
-        run = dict(begin_ns=1, end_ns=400_000_000, rounds=0, pid=123)
+    def validate(changed: list, rounds: int = 0) -> None:
+        run = dict(begin_ns=1, end_ns=400_000_000, rounds=rounds, pid=123)
         stats = dict(os_peak=dict.fromkeys(linux["caps"], 0), max_delay_us=0)
         list(process_samples(map(json.dumps, changed), run, linux, stats))
 
     rows = [dict(seq=i, us=us, pid=123, ticket=t, values=dict(fds=16, threads=5, rss=MIB))
             for i, (t, us) in enumerate(((0, 1), (-1, 250001), (1, 390000)))]
     validate(rows)
+    # Ticket 10 is the last quiet sample in one round. Only drain may lose workers.
+    fewer = dict(rows[0]["values"], threads=1)
+    online = [dict(rows[0], seq=i, ticket=i, us=i+1) for i in range(10)]
+    online += [dict(rows[1], seq=10), dict(rows[2], seq=11, ticket=10, us=300001),
+               dict(rows[2], seq=12, ticket=11, values=fewer)]
+    validate(online, 1)
+    online[10]["values"] = fewer
+    reject("missing gateway threads", validate, online, 1)
+    validate([rows[0], dict(rows[1], values=fewer), dict(rows[2], values=fewer)])
     reject("incorrect sample sequence", validate, rows[:1]+rows[2:])
     reject("late periodic", validate, [rows[0], dict(rows[1], us=375002), rows[2]])
     reject("missing periodic", validate, [rows[0], dict(rows[2], seq=1)])
@@ -124,6 +133,11 @@ def verify_controls(directory: Path) -> None:
         mutate("queuePeak=4/64", "queuePeak=4/65", "invalid queuePeak")
         if profile["system"] == "Windows":
             mutate(r" heap=\d+/\d+", " heap=2/1", "invalid heap counters")
+        # OL4 strips sample tickets before delegating to the OL3 ledger.
+        mutate(r"^(handler .+ request=5 .+\n)([\s\S]*?)(^output .+ request=5 .+\n)",
+               r"\2\3\1", "command order")
+        mutate(r"^(ol3 phase=slow00000001\n)([\s\S]*?)(^ol3 reclaimed=1 .+\n)",
+               r"\1\3\2", "reclamation order")
         mutate("ol3 phase=count00000001", "ol3 phase=count1", "missing phase")
         mutate("ol3 finished pid=", "ol3 finished pid=9", "incorrect pressure drain")
         samples.write_bytes(b"")

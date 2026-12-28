@@ -123,6 +123,10 @@ def process_samples(rows, run: dict, profile: dict, stats: dict):
             value = values[name]
             require(type(value) is int and 0 < value <= limit, f"invalid {name} sample {seq}")
             stats["os_peak"][name] = max(stats["os_peak"][name], value)
+        # ticket is the next checkpoint. Only after the last quiet sample
+        # has been acknowledged can the loops exit during drain.
+        if ticket < end:
+            require(values["threads"] >= 5, "missing gateway threads")
         if sample["ticket"] == -1:
             periodic += 1
             delay = us-start-periodic*period
@@ -132,8 +136,6 @@ def process_samples(rows, run: dict, profile: dict, stats: dict):
         require(sample["ticket"] == ticket, "missing or duplicate checkpoint")
         if not ticket:
             start = us
-        if ticket < end:
-            require(values["threads"] >= 5, "missing gateway threads")
         require(us-start < (periodic+1)*period, "missing periodic samples")
         ticket += 1
         yield us, values

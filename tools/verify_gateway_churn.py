@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 import re
 
-from verify_gateway_online import OWNERS, file_digest, take, verified_identity
+from verify_gateway_online import OWNERS, check_command_order, file_digest, take, verified_identity
 from verify_gateway_traces import TraceError, require
 
 BOUND = re.compile(r"bound thread=(\d+) session=(\d+) transport=(\d+) generation=(\d+) request=0 bytes=0")
@@ -132,7 +132,8 @@ class Ledger:
             command(1, f"a{n}")
             command(2, f"b{n}")
             command(1, f"CAST {n}")
-            expected.append(f"ol reclaimed={4*n} timers={2*n} deferred=0 guestIndexes=0 witnesses=0")
+            reclaimed = f"ol reclaimed={4*n} timers={2*n} deferred=0 guestIndexes=0 witnesses=0"
+            expected.append(reclaimed)
 
         require(rows[-4:] == [self.owners[0], event("resident", 1), event("resident", 2),
                               f"online live=2 retired={4*n} commands={self.commands} broadcasts={n} "
@@ -160,6 +161,7 @@ class Ledger:
         require(reads == sizes, "wire input mismatch")
         require(actual == receipts, "wrong receipt, target or sequence")
         require(Counter(events) == Counter(expected), "incorrect command, binding or settlement")
+        check_command_order(events)
         require(len(ages) == int(idle) and len(pulses) == (21 if idle else int(bool(n))), "missing progress")
         if not n:
             return
@@ -191,6 +193,7 @@ class Ledger:
             ordered(receipts[c][1], event("expired", c), ages[0], event("idle-close", c))
         ordered(event("idle-close" if idle else "peer-eof", c), event("bound", d), receipts[d][1],
                 event("reset", d), receipts[1][-2], receipts[2][-2], receipts[1][-1], receipts[2][-1])
+        require(rows.index(receipts[2][-1]) < rows.index(reclaimed), "reclamation order")
         for peer in new:
             del self.network[peer], self.bindings[peer], self.sequences[peer]
 

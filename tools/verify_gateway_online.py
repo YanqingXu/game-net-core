@@ -21,6 +21,23 @@ BIND = re.compile(r"bound thread=(\d+) session=(\d+) transport=([12]) generation
 READ = re.compile(r"read transport=([12]) bytes=([1-9]\d*)")
 
 
+def check_command_order(events: Iterable[str]) -> None:
+    """Check a reconciled window, round or phase with unique request IDs."""
+    # M can log admission before or after L starts handling. M cannot run
+    # the posted output until both have happened. Revoked work has no output.
+    admitted, handled = set(), set()
+    for row in events:
+        if not row.startswith(("admitted ", "handler ", "output ")):
+            continue
+        request = row.split(" request=", 1)[1].split()[0]
+        if row.startswith("admitted "):
+            admitted.add(request)
+        elif row.startswith("handler "):
+            handled.add(request)
+        else:
+            require(request in admitted and request in handled, f"command order at request {request}")
+
+
 def take(lines: Iterator[str]) -> str:
     line = next(lines, None)
     require(line is not None and len(line) <= 512, "missing or oversized online record")
@@ -115,6 +132,7 @@ def verify_online_run(log: Iterable[str], seconds: int, pid: int) -> tuple[int, 
                 events.append(row)
         require(reads == input_bytes, f"window {window}: incorrect input bytes")
         require(Counter(events) == Counter(expected), f"window {window}: event or terminal mismatch")
+        check_command_order(events)
 
         def by_peer(row: str) -> str:
             return row.split(" peer=")[-1].split(" ")[0]

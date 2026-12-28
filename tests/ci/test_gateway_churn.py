@@ -11,6 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from gateway_order_controls import command_controls
 from verify_gateway_churn import verify_churn_run, verify_evidence
 from verify_gateway_traces import TraceError, require
 
@@ -42,6 +43,13 @@ def verify_controls(directory: Path) -> None:
     def change(pattern: str, replacement: str, reason: str) -> None:
         reject(re.sub(pattern, replacement, log, count=1, flags=re.MULTILINE), reason)
 
+    verify_churn_run(command_controls(log, 3, reject), diagnostics, 2, summary["pid"])
+    for prefix in ("ol connected=3 ", "peer received CAST 1 peer=2 "):
+        rows = log.splitlines()
+        marker = next(row for row in rows if row.startswith("ol reclaimed="))
+        rows.remove(marker)
+        rows.insert(next(i for i, row in enumerate(rows) if row.startswith(prefix)), marker)
+        reject("\n".join(rows), "reclamation order")
     change(r"pid=\d+", "pid=0", "process")
     change("starts=1", "starts=2", "single server")
     change("ol round=2", "ol round=1", "restarted")

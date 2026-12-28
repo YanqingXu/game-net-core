@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from verify_gateway_churn import BOUND, CONNECTED, Ledger, section
-from verify_gateway_online import file_digest, take, verified_identity
+from verify_gateway_online import check_command_order, file_digest, take, verified_identity
 from verify_gateway_traces import TraceError, require
 
 PHASES = ("slow", "count", "bytes", "cast", "expiry")
@@ -261,7 +261,8 @@ class Pressure:
         ordered(rows, a, b, self.receipts[1][-1], self.receipts[2][-1])
         self.retired += len(guests)
         if guests:
-            self.expected.append(f"ol3 reclaimed={self.retired} witnesses=0 guestIndexes=0")
+            reclaimed = f"ol3 reclaimed={self.retired} witnesses=0 guestIndexes=0"
+            self.expected.append(reclaimed)
         require(rows[-4:] == [self.live.owners[0], self.event("resident", 1), self.event("resident", 2),
                               f"online live=2 retired={self.retired} commands={self.live.commands} "
                               f"broadcasts={self.casts} cancelled=0 pending=0 bytes=0 timers=0"],
@@ -269,6 +270,14 @@ class Pressure:
         require(reads == self.sizes, "incorrect input bytes")
         require(wire == self.receipts, "wrong pressure receipt, target or sequence")
         require(Counter(actual) == Counter(self.expected), f"{key}: incorrect command, limit or settlement")
+        check_command_order(actual)
+        if guests:
+            # Different owners can retire guests independently, but all close
+            # records and both recovery receipts precede the quiet checkpoint.
+            boundary = rows.index(reclaimed)
+            terminal = ("tcp closed ", "peer-eof ", "idle-close ", "overload-close ")
+            require(rows.index(self.receipts[2][-1]) < boundary and
+                    not any(row.startswith(terminal) for row in rows[boundary+1:]), "reclamation order")
         for peer in guests:
             del self.live.network[peer], self.live.bindings[peer], self.live.sequences[peer]
 

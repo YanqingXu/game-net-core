@@ -11,6 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from gateway_order_controls import command_controls
 from verify_gateway_online import verify_evidence, verify_online_run
 from verify_gateway_traces import TraceError, require
 
@@ -43,6 +44,8 @@ def verify_controls(directory: Path) -> None:
         else:
             raise TraceError(f"accepted invalid {expected} evidence")
 
+    verify_online_run(command_controls(text, 1, reject), 3, pid)
+    verify_online_run(command_controls(text, 5, reject), 3, pid)  # Broadcast
     reject(text.replace(f"pid={pid}", "pid=0", 1), "process")
     reject(text.replace("ol window=2", "ol window=1", 1), "restarted")
     reject(text.replace("ol window=2", f"ol start pid={pid} seconds=3\nol window=2", 1), "restarted")

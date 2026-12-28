@@ -37,6 +37,9 @@ Windows read storage peak on every isolation connection at close.
 
 ## OL4
 
+Enforce the five-thread minimum for every periodic and checkpoint sample
+through the last quiet ticket. Allow workers to exit during the final drain.
+
 Register the same-build calibration and resource policy before starting
 the measured process. After two full warm-up cycles require at least three
 more identical OL3 cycles without restart. Sample each loaded and quiet
@@ -46,6 +49,9 @@ one final drain. Reject missing, late, misattributed or contradictory data.
 
 ## OL3
 
+Require all guest terminal and TCP close records and the two resident
+recovery replies and broadcast receipts before publishing reclamation.
+
 Per platform require at least two full cycles of the installed Release
 consumer in one process. Exercise slow reads with same-worker and other-worker
 replies, separate count and byte saturation, partial broadcast rollback and
@@ -54,6 +60,9 @@ reasons, resident wire order, successful reuse and resource settlement after
 each phase. Replay both positive and mutated evidence. One cycle is smoke.
 
 ## OL2
+
+The reclamation record follows both final resident broadcast receipts,
+after delayed offline notifications and the last temporary disconnect.
 
 Run one installed Release process per platform for at least 250 complete
 rounds. Each round must prove four distinct temporary socket lifecycles,
@@ -65,6 +74,10 @@ Reject partial, duplicate, cross-process or shortened evidence. Exercise
 the checker against mutations of a separate two-round smoke trace.
 
 ## OL1
+
+For OL1–OL4, reconcile each request within its window, round or phase.
+Admission and handler logs may interleave. Both must precede output for
+the same request. Exercise both interleavings and reject late prerequisites.
 
 Run the installed Release gateway in continuous mode on each platform for
 at least 600 seconds after both joins. Verify every complete window, the

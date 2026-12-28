@@ -11,6 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from gateway_order_controls import command_controls
 from verify_gateway_pressure import verify_evidence, verify_pressure_run
 from verify_gateway_traces import TraceError, require
 
@@ -43,6 +44,20 @@ def verify_controls(directory: Path) -> None:
     def change(pattern: str, replacement: str, reason: str) -> None:
         reject(re.sub(pattern, replacement, source, count=1, flags=re.MULTILINE), reason)
 
+    verify_pressure_run(command_controls(source, 5, reject), 1, summary["pid"])
+    original = source.splitlines()
+    marker = next(row for row in original if row.startswith("ol3 reclaimed="))
+    for prefix in ("ol connected=3 ", "peer received CAST slow1 peer=2 "):
+        rows = original.copy()
+        rows.remove(marker)
+        rows.insert(next(i for i, row in enumerate(rows) if row.startswith(prefix)), marker)
+        reject("\n".join(rows), "reclamation order")
+    for prefix in ("peer-eof ", "tcp closed "):
+        rows = original.copy()
+        late = next(row for row in rows if row.startswith(prefix))
+        rows.remove(late)
+        rows.insert(rows.index(marker) + 1, late)
+        reject("\n".join(rows), "reclamation order")
     change(r"pid=\d+", "pid=0", "process")
     change("starts=1", "starts=2", "server start")
     change("phase=bytes1", "phase=count1", "missing phase")
