@@ -26,10 +26,46 @@ drain observers=3 initial=2 forced=0 backlog=0 workerExits=2
 gateway finished=drain-idle
 """
 
+# Keep a legal pending write at admission. Receipt and IOCP completion
+# can occur in either order, even after a successful earlier checkpoint.
+BINDING = """gateway scenario=binding
+online live=0 retired=3 commands=0 broadcasts=0 cancelled=3 pending=0 bytes=0 timers=0
+bound thread=9 session=1 transport=4 generation=1 request=0 bytes=0
+admitted thread=9 session=1 transport=4 generation=1 request=1 bytes=4
+admitted thread=9 session=1 transport=4 generation=1 request=2 bytes=4
+send-accepted thread=7 session=1 transport=4 generation=1 request=0 bytes=16
+peer received JOINED alice peer=4 sequence=1
+handler thread=8 session=1 transport=4 generation=1 request=1 bytes=4
+handler thread=8 session=1 transport=4 generation=1 request=2 bytes=4
+output thread=9 session=1 transport=4 generation=1 request=1 bytes=10
+output thread=9 session=1 transport=4 generation=1 request=2 bytes=10
+send-accepted thread=7 session=1 transport=4 generation=1 request=1 bytes=14
+peer received REPLY good peer=4 sequence=2
+send-accepted thread=7 session=1 transport=4 generation=1 request=2 bytes=14
+peer received REPLY next peer=4 sequence=3
+stop admitted live=1 outstanding=14 revokedReply=0
+logic accepted=2 handled=2 rejectedStale=0 droppedStale=0
+budget final owners=0 tasks=0 bytes=0
+owners=4 peers=4 bound=1 commands=2 unicasts=3 broadcasts=0 cancelled=4 stale=3 Drained remaining=0
+drain observers=3 initial=1 forced=0 backlog=0 workerExits=2
+gateway finished=binding
+"""
+
 
 class GatewayTraces(unittest.TestCase):
     def test_positive(self):
         verify_case("drain-idle", TRACE)
+        verify_case("binding", BINDING)
+
+    def test_online_checkpoint_precedes_reuse(self):
+        marker = BINDING.splitlines(keepends=True)[1]
+        for replacement in ("", marker * 2, marker.replace("retired=3", "retired=2"),
+                            marker.replace("timers=0", "timers=1")):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(TraceError, "online"):
+                verify_case("binding", BINDING.replace(marker, replacement))
+        late = BINDING.replace(marker, "").replace("stop admitted", marker + "stop admitted")
+        with self.assertRaisesRegex(TraceError, "probe"):
+            verify_case("binding", late)
 
     def test_duplicate_receipt(self):
         receipt = "peer received JOINED bob peer=2 sequence=1\n"
@@ -44,6 +80,23 @@ class GatewayTraces(unittest.TestCase):
     def test_missing_terminal(self):
         with self.assertRaisesRegex(TraceError, "terminal"):
             verify_case("drain-idle", TRACE.replace("drain observers=3", "missing"))
+
+    def test_stop_and_cleanup_are_unique_and_reconciled(self):
+        stop = "stop admitted live=2 outstanding=0 revokedReply=0\n"
+        budget = "budget final owners=0 tasks=0 bytes=0\n"
+        for original, changed, reason in (
+            (stop, "", "stop admission"),
+            (stop, stop * 2, "stop admission"),
+            ("outstanding=0", "outstanding=1", "stop backlog"),
+            (budget, "budget final owners=0 tasks=1 bytes=100\n" + budget, "budget"),
+            (budget, budget.replace("owners=0", "owners=2"), "budget"),
+            ("peers=2 bound=2", "peers=9 bound=0", "cleanup"),
+            ("cancelled=0 stale=0", "cancelled=9 stale=7", "cleanup"),
+            ("commands=0 unicasts=2", "commands=1 unicasts=1", "cleanup"),
+            ("owners=4", "owners=4 Drained remaining=2\nowners=4", "cleanup"),
+        ):
+            with self.subTest(changed=changed), self.assertRaisesRegex(TraceError, reason):
+                verify_case("drain-idle", TRACE.replace(original, changed))
 
     def test_lost_send(self):
         with self.assertRaisesRegex(TraceError, "send"):

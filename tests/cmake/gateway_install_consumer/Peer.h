@@ -7,6 +7,7 @@
 
 #include <gamenet/core/net/SocketsOps.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <string_view>
 #include <utility>
@@ -68,13 +69,7 @@ public:
     void expect(std::string_view payload) {
         auto expected = wire(payload);
         std::string received(expected.size(), '\0');
-        std::size_t offset = 0;
-        while (offset < received.size()) {
-            auto n = net::sockets::read(socket_, received.data() + offset, received.size() - offset);
-            if (n < 0 && net::sockets::isInterrupted(net::sockets::lastError())) continue;
-            GW_CHECK(n > 0);
-            offset += static_cast<std::size_t>(n);
-        }
+        readExact(received.data(), received.size());
         GW_CHECK(received == expected);
         if (payload.size() > 128) {
             std::printf("peer received frame bytes=%zu peer=%zu sequence=%zu\n",
@@ -83,6 +78,22 @@ public:
             std::printf("peer received %.*s peer=%zu sequence=%zu\n",
                         static_cast<int>(payload.size()), payload.data(), ordinal_, ++sequence_);
         }
+    }
+
+    // Check every byte without allocating an expected payload, a second
+    // encoded copy and a full receive string in the process under test.
+    void expectBlocks() {
+        std::uint32_t size{};
+        readExact(reinterpret_cast<char*>(&size), sizeof(size));
+        GW_CHECK(ntohl(size) == bulkBytes);
+        std::array<char, blockBytes> bytes;
+        for (std::size_t i = 0; i < bulkBytes / blockBytes; ++i) {
+            readExact(bytes.data(), bytes.size());
+            GW_CHECK(static_cast<unsigned char>(bytes.front()) == i);
+            GW_CHECK(std::all_of(bytes.begin()+1, bytes.end(), [](char c) { return c == 'x'; }));
+        }
+        std::printf("peer received frame bytes=%zu peer=%zu sequence=%zu\n",
+                    bulkBytes + sizeof(size), ordinal_, ++sequence_);
     }
 
     void exchange(std::string_view payload) {
@@ -110,7 +121,29 @@ public:
         close();
     }
 
+    void finishWrite() {
+        net::sockets::shutdownWrite(socket_);
+        finish();
+    }
+
+    void abortiveClose() {
+        const linger immediate{1, 0};
+        GW_CHECK(::setsockopt(socket_, SOL_SOCKET, SO_LINGER,
+                 reinterpret_cast<const char*>(&immediate), sizeof(immediate)) == 0);
+        close();
+    }
+
 private:
+    void readExact(char* data, std::size_t size) {
+        std::size_t offset = 0;
+        while (offset < size) {
+            const auto n = net::sockets::read(socket_, data + offset, size - offset);
+            if (n < 0 && net::sockets::isInterrupted(net::sockets::lastError())) continue;
+            GW_CHECK(n > 0);
+            offset += static_cast<std::size_t>(n);
+        }
+    }
+
     inline static std::size_t peerCount_{};
     const std::size_t ordinal_{++peerCount_};
     std::size_t sequence_{};

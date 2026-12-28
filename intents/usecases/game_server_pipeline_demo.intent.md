@@ -177,6 +177,109 @@ cycle, scenario, peer and sequence. Match each binding to its original
 transport and generation through cancellation or completion. Reject an
 incomplete cycle even if the requested duration has elapsed.
 
+## Continuous online lifetime (OL0)
+
+The [online matrix](../../docs/development/ol0-online-lifecycle.md) extends
+installed consumer verification only. Keep GW's isolated cases. Before stop,
+let temporary peers retire while the same server and both workers still serve
+the remaining bindings. At a coordinated quiet point check both indexes,
+actual live connections, retired weak references, timer captures, completed
+commands, broadcast reservations and output scopes. Continue on the same
+binding after the check. An empty online set still admits the next player.
+After drain, independently check zero live resources and worker exit.
+
+Use binding rejection, idle expiry and a dispatched replacement as short
+regressions. Continuous runs must bound the observer's own state,
+retain one instance and distinguish per-window survivors from lifetime totals.
+Neither these checkpoints nor GW5 restarts qualify as continuous online runs.
+
+## Single-instance installed consumer (OL1)
+
+Keep one server, management loop, logic loop, two worker loops and two
+distinct live TCP bindings throughout the measured interval. Each window
+uses the real steady clock, checks idle expiry before refreshing activity,
+exchanges an explicit heartbeat and a numbered request per resident, then
+sends one numbered broadcast to both. Check receipt on each original socket.
+Reject loss of service, changed owner or binding, and re-creation of peers.
+After settlement retire per-window evidence before admitting more work.
+Only the external coordinator sleeps or waits. Drain once after the last
+complete window. This is an uninstalled consumer, not a runtime API.
+
+## Persistent gateway with temporary players (OL2)
+
+Keep the OL1 residents on the same server and workers. Hold one executing
+guest command across A to B to C. Capture the original binding before each
+replacement. Defer only the application offline notifications from actual
+disconnects. Apply B then A after C is current. Neither may revoke C or
+receive a reply for the obsolete command. Verify one stale output cancellation
+and successful traffic on C and both original resident sockets.
+
+Exercise real idle expiration while residents remain active, orderly peer
+exit and an abortive close after a new login under the same name. Reconcile
+every accepted transport and every generation separately before discarding
+the bounded temporary witnesses. Count only fully retired temporary sockets
+and successful Rebound results. See the [OL2 protocol](../../docs/development/ol2-session-churn.md).
+
+## Persistent overload and recovery (OL3)
+
+Keep the same installed consumer, two resident bindings, queue limits and
+dispatcher for repeated pressure cycles. Confirm the slow socket is paused
+on its actual owner before and after healthy traffic on both workers. Fill
+the logic queue by count and bytes separately. Deliver a committed resident
+reply with the queue still full and reject only the excess producer. Verify
+one partial two-owner broadcast, the failed reservation rollback, continued
+delivery on the other owner and successful reuse. Interleave bounded idle
+expiration batches with resident round trips. Require original wire receipts,
+an explicit rejection reason, recovery and an OL0 quiet point in each phase.
+See the [OL3 cases](../../docs/development/ol3-overload-isolation.md).
+
+## Resource convergence of the installed consumer (OL4)
+
+Reuse the OL3 workload with fixed-width wire identifiers. Register platform,
+Release binary digest, sample cadence, absolute ceilings, quiet allowances
+and drift tests before calibration. Freeze independent same-build quiet
+baselines before spawning the measured process. Warm it up separately.
+Compare only equivalent phases with the original resident bindings alive.
+
+Sample the child process externally. The coordinator may hold a phase
+boundary until sampling completes. No loop waits for telemetry. Management
+publishes value-only counters for live work, reservations, output and test
+observer storage. Distinguish current usage, per-phase maxima, cumulative
+peaks and post-drain process footprint. Missing observations, workload drift,
+excessive residuals and sustained growth fail the [OL4 gate](../../docs/development/ol4-resource-stability.md).
+
+## Single-instance mixed endurance (OL5)
+
+Keep eight original residents on two network owners. Admit 32 simultaneous
+temporary players, sustain resident progress under slow-reader pressure,
+then exercise a reset and two successive replacements. Retire all temporary
+transports before the eight-way resident broadcast. Repeat without resetting
+the server, counters or identities. End only after the final quiet barrier.
+For the invariant numbered response reuse one immutable encoded wire frame.
+Keep actual command processing, individual TCP sends, pressure, recovery
+and all peer-side byte comparisons. OL3/OL4 still construct each response.
+
+For OL5.1, compare committed private pages and observed thread lifetimes
+at matching barriers in a separate Windows diagnostic process. Allow the
+installed consumer to reuse bounded ordinary allocation storage during
+the temporary join burst. Keep storage visible in process totals, check
+live slot and requested byte counts after warm-up, and release all slots
+and backing memory before the terminal observation. Preserve OL5 gates.
+
+## Output allocation attribution (OL4.1)
+
+Compare single-instance Windows runs with identical frames, bindings, counts,
+limits, two warm-ups and five phases per cycle. Change only the grouping of
+bulk output on the network owner. Keep multiple submissions, a paused reader,
+both healthy exchanges under pressure and byte-for-byte checking at the peer.
+Reconcile large allocation and release counts with committed and resident
+pages from the same process at the same boundaries. No heap purge or working
+set trim. Diagnostic builds cannot substitute for clean installed Release
+runs against the original OL4 policy on Windows and Linux. For the small
+inbound isolation workload, bound the Windows receive allocation to one
+KiB per connection using the existing input limit. Verify the actual
+transport peak on the connection owner. Keep all output budgets unchanged.
+
 ## Verification
 
 - `tests/integration/game_pipeline/test_game_server_pipeline.cpp` verifies real

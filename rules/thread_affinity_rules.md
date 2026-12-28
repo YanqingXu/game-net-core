@@ -843,6 +843,42 @@ No other direct mutation path is allowed for core loop state.
 - recorder adapters contain exporter exceptions at the observability boundary
 
 ## 14.1 Phase 4/5 Game Handoffs
+- OL5 paces traffic only on the coordinator. M checks both worker identities,
+  generation retirement and owner budgets. N checks its own read pause.
+  Only the supervisor acknowledges formal process sample tickets.
+  Publish the ticket before placing its log block on the bounded writer
+  queue. The writer must terminate before verification can start.
+- OL5.1 confines the optional page census to the diagnostic coordinator
+  after M returns. Only the coordinator opens and closes the join window.
+  Serialize application slot allocation and return across all threads.
+  Never run loop callbacks under the slot lock.
+- OL4.1 scopes allocation attribution to synchronous bulk sends on N.
+  Match deallocations on the actual releasing thread. Only the coordinator
+  queries page metadata, outside the tracking lock and after M returns.
+- In OL4 only the external coordinator waits for a sample acknowledgement,
+  after the management observation has returned. Management reads its own
+  collections and public thread-safe counters. Keep owner-only framer and
+  socket inspection on N. Collect native process metrics outside the child.
+- OL3 probes the slow reader on its own network loop and compares real
+  worker identities on management. Test-only handler, output and dispatch
+  pauses are fresh bounded gates released directly by the coordinator.
+  No gate holds a queue lock. Management advances at most one expiry
+  batch per turn, allowing resident traffic before the next advance.
+- In OL2 the external coordinator releases a fresh bounded handler gate
+  directly. Never hold a gateway lock at this test pause. Network owners
+  publish close information by value. Management alone stages replacements,
+  sweeps real deadlines and replays the two delayed application notifications
+  in reverse binding order. A worker never waits for another loop to retire.
+- In OL1 the coordinator drives the wire and paces complete windows. Only
+  management advances expiry and validates the heartbeat timestamp. Verify
+  two different network owners, distinct from management and logic, on
+  every window. A receipt cannot authorize clearing another owner's work.
+- For installed gateway quiet points the coordinator stops issuing new test
+  traffic, waits for receipts or explicit cancellations and retries bounded
+  observations. Management compares both indexes and public thread-safe
+  counters. Network owners publish per-transport framing observations by
+  value. Independent snapshots are not a simultaneous cross-loop total.
+  Never block an owner waiting for another owner or for an IOCP completion.
 - SessionManager/player/session indexes remain management-loop-owned; its
   cross-thread posts return typed admission and accepted posts publish one
   terminal result

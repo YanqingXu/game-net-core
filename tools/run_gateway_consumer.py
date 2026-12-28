@@ -37,7 +37,9 @@ def main() -> None:
         src, build = root / "source", root / "gateway-build"
         src.mkdir()
         for name in (
-            "CMakeLists.txt", "Gateway.h", "Gateway.cpp", "Peer.h", "main.cpp",
+            "CMakeLists.txt", "Gateway.h", "Gateway.cpp", "Churn.cpp", "Soak.cpp", "Peer.h", "main.cpp",
+            "Scenario.h", "Overload.cpp", "Isolation.cpp", "Resources.cpp",
+            "AllocationProbe.cpp", "SoakStorage.cpp", "PageProbe.cpp",
             "TcpPressure.cpp", "LogicPressure.cpp", "BroadcastPressure.cpp", "HandoffPressure.cpp",
             "ForcedStop.cpp", "PendingStop.cpp", "InterruptedStop.cpp",
         ):
@@ -76,7 +78,33 @@ def main() -> None:
             shutil.copyfile(junit, evidence / "junit.xml")
         result.check_returncode()
         verify_report(junit)
-        print("Gateway traces verified. Duplicate receipt, wrong generation and missing terminal rejected.")
+        print("Gateway traces verified. Duplicate receipt, wrong generation, missing terminal "
+              "and missing online checkpoint rejected.")
+        if args.config == "Release":
+            # Keep CTest's 23 isolated processes unchanged. Exercise the same
+            # installed executable in a separate, explicitly short OL1 run.
+            smoke = evidence / "online-smoke"
+            driver = Path(__file__).resolve().with_name("run_gateway_endurance.py")
+            subprocess.run([sys.executable, str(driver), "--build-dir", str(build),
+                            "--evidence-dir", str(smoke), "--online-seconds", "3"], check=True)
+            controls = SOURCE.parents[1] / "ci" / "test_gateway_online.py"
+            subprocess.run([sys.executable, str(controls), str(smoke)], check=True)
+            churn = evidence / "churn-smoke"
+            subprocess.run([sys.executable, str(driver), "--build-dir", str(build),
+                            "--evidence-dir", str(churn), "--churn-rounds", "2"], check=True)
+            controls = SOURCE.parents[1] / "ci" / "test_gateway_churn.py"
+            subprocess.run([sys.executable, str(controls), str(churn)], check=True)
+            pressure = evidence / "pressure-smoke"
+            subprocess.run([sys.executable, str(driver), "--build-dir", str(build),
+                            "--evidence-dir", str(pressure), "--pressure-rounds", "1"], check=True)
+            controls = SOURCE.parents[1] / "ci" / "test_gateway_pressure.py"
+            subprocess.run([sys.executable, str(controls), str(pressure)], check=True)
+            # Native OL4 runs require calibration. Check the fixed policy here
+            # without counting a synthetic series as installed-process evidence.
+            controls = SOURCE.parents[1] / "ci" / "test_gateway_resources.py"
+            subprocess.run([sys.executable, str(controls)], check=True)
+            controls = SOURCE.parents[1] / "ci" / "test_gateway_allocations.py"
+            subprocess.run([sys.executable, str(controls)], check=True)
 
 
 if __name__ == "__main__":

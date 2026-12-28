@@ -411,8 +411,27 @@ flag, archived runs can omit both reports or supply matching sets of four
 GW1, ten GW2 or fifteen GW3 cases. One-sided or mixed-version reports always fail.
 The [GW5 trace checker](gw5-acceptance.md) also validates each current
 consumer report in its producer job, including negative controls derived
-from the real replacement and broadcast trace. The longer local endurance
-checks are separate from this workflow.
+from the real replacement and broadcast trace. [OL0](ol0-online-lifecycle.md)
+adds three pre-stop checkpoints inside the existing cases and a fourth
+negative control for a missing checkpoint. Replay older raw traces with the
+checker from the corresponding revision. The Release consumer also runs
+[OL1](ol1-continuous-gateway.md) for three seconds with two persistent peers
+and checks mutations of that trace. Its separate `gateway/online-smoke`
+directory is not part of the 23-case JUnit count. [OL2](ol2-session-churn.md)
+adds a separate two-round `gateway/churn-smoke` with real guest expiry,
+orderly EOF, abortive closes and mutation checks. [OL3](ol3-overload-isolation.md)
+adds one `gateway/pressure-smoke` cycle with five pressure and recovery
+phases and separate negative controls. [OL4](ol4-resource-stability.md)
+adds policy and sampling failure cases to this job. [OL4.1](ol41-windows-memory.md)
+checks allocation accounting and replays the original memory drift examples.
+Windows allocation probes are opt-in, isolated from acceptance. Calibrated process
+observations, multiple OL3 cycles, the 250-round OL2 run, 600-second OL1
+run and GW5 endurance checks remain local gates. [OL5](ol5-single-instance-soak.md)
+also runs locally, with separate smoke and full evidence directories and
+explicit negative replay of the smoke trace.
+[OL5.1](ol51-windows-pages.md) keeps Windows page diagnostics separate
+from the local Release gate. Record join storage selection before launch
+and reject unstable slot or requested byte counts during replay.
 The resulting `gamenet.ci_evidence_set.v1` manifest includes each producer
 manifest hash and is uploaded for 7 days as:
 

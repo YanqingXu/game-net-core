@@ -5,6 +5,7 @@
 
 #include <gamenet/core/net/Buffer.h>
 
+#include <algorithm>
 #include <any>
 #include <functional>
 #include <optional>
@@ -19,15 +20,28 @@ namespace {
 
 constexpr auto castBytes = sizeof(std::uint32_t) + std::string_view("CAST old").size();
 
-broadcast::DispatchLimits dispatchLimits(Stage stage) {
+void fillBulk(std::string& payload) {
+    payload.assign(bulkBytes, 'x');
+    for (std::size_t i = 0; i < bulkBytes; i += blockBytes)
+        payload[i] = static_cast<char>(i / blockBytes);
+}
+
+broadcast::DispatchLimits dispatchLimits(Options options) {
+    if (options.isolation()) {
+        return {.maxOutstandingTasksPerOwner = 2, .maxOutstandingBytesPerOwner = 24,
+                .maxGlobalOutstandingBytes = 48, .lowPriorityOutstandingBytes = 48};
+    }
+    const auto stage = options.stage;
     if (stage != Stage::Dispatch && stage != Stage::Plan) return {};
     // Both casts occupy exactly one full reservation on each eligible owner.
     return {.maxOutstandingTasksPerOwner = 1, .maxOutstandingBytesPerOwner = castBytes,
             .maxGlobalOutstandingBytes = 2 * castBytes, .lowPriorityOutstandingBytes = castBytes};
 }
 
-void record(const char* stage, const session::SessionBinding& binding,
-            Id request, std::size_t bytes, std::thread::id thread = std::this_thread::get_id()) {
+}  // namespace
+
+void Gateway::record(const char* stage, const session::SessionBinding& binding,
+                     Id request, std::size_t bytes, std::thread::id thread) {
     std::printf("%s thread=%zu session=%llu transport=%llu generation=%llu request=%llu bytes=%zu\n",
                 stage, std::hash<std::thread::id>{}(thread),
                 static_cast<unsigned long long>(binding.sessionId()),
@@ -35,8 +49,6 @@ void record(const char* stage, const session::SessionBinding& binding,
                 static_cast<unsigned long long>(binding.generation()),
                 static_cast<unsigned long long>(request), bytes);
 }
-
-}  // namespace
 
 // Only the connection owner mutates the input stream. After the login frame
 // the framing scenario gathers one known burst, regardless of TCP read sizes.
@@ -52,12 +64,20 @@ struct Gateway::Stream {
 
 Gateway::Gateway(net::EventLoop& management, net::EventLoop& logic, Options options, TestGate& gate)
     : management_(management), logicOwner_(logic), options_(options), gate_(gate),
-      sessions_(&management, {.idleTimeout = 1s}), router_(&management),
-      dispatcher_(dispatchLimits(options.stage), [this](const auto& metric) { checkBroadcastMetric(metric); }),
-      encoder_(options.pressure == Pressure::SlowReader
+      sessions_(&management, {.idleTimeout = options.continuous ? 5s : 1s,
+                              .maxIdleExpirationsPerAdvance = options.isolation() ? 2U : 1024U}),
+      router_(&management),
+      dispatcher_(dispatchLimits(options), [this](const auto& metric) { checkBroadcastMetric(metric); }),
+      encoder_(options.bulkOutput()
                    ? bulkBytes : gamenet::protocol::PacketFramer::kDefaultMaxPayloadBytes),
       server_(&management, net::InetAddress(0, true), "gateway") {
     management_.assertInLoopThread();
+    if (options_.soak) {
+        std::string payload;
+        fillBulk(payload);
+        soakFrame_ = encoder_.encode(payload).value();
+        GW_CHECK(soakFrame_.size() == bulkBytes + 4);
+    }
 }
 
 void Gateway::startLogic() {
@@ -65,24 +85,41 @@ void Gateway::startLogic() {
     logicThread_ = std::this_thread::get_id();
     game::LogicLoopOptions limits{.tickInterval = 2ms, .maxCommandsPerTick = 2};
     if (options_.pressure == Pressure::LogicQueue) limits.queueLimits.maxCommands = 1;
+    if (options_.isolation()) {
+        limits.queueLimits = {.maxCommands = 4, .maxQueuedBytes = 64, .maxPayloadBytes = 32};
+    }
     logic_ = std::make_unique<game::LogicLoop>(&logicOwner_, limits);
     logic_->setHandler([this](game::GameCommand command) {
         GW_CHECK(std::this_thread::get_id() == logicThread_);
         GW_CHECK(command.binding.tracked() && command.binding.isCurrent());
         ++handled_;
         const bool rejected = options_.pressure == Pressure::LogicQueue && handled_ > 1;
-        GW_CHECK(command.requestId == handled_ + (options_.stage == Stage::Queued || rejected));
+        if (options_.isolation()) {
+            GW_CHECK(command.requestId > lastHandler_);
+            lastHandler_ = command.requestId;
+        } else {
+            GW_CHECK(command.requestId == handled_ + (options_.stage == Stage::Queued || rejected));
+        }
         record("handler", command.binding, command.requestId, command.payload.size());
+        if (queueGates_) {
+            GW_CHECK(command.payload.starts_with("PING ") && command.binding.transportId().value <= 2);
+            queueGates_->handling.pause();
+        }
+        if (options_.churn && command.payload.starts_with("HOLD ")) {
+            GW_CHECK(handlerGate_);
+            auto gate = std::move(handlerGate_);
+            gate->pause();
+            GW_CHECK(!command.binding.isCurrent());
+            ++revokedHandlers_;
+            record("handler-return-revoked", command.binding, command.requestId, command.payload.size());
+        }
         if (options_.stage == Stage::Handler && command.requestId == 1) {
             gate_.pause();
             GW_CHECK(!command.binding.isCurrent());
             record("handler-return-revoked", command.binding, command.requestId, command.payload.size());
         }
-        if (options_.pressure == Pressure::SlowReader && command.payload == "bulk") {
-            command.payload.assign(bulkBytes, 'x');
-            for (std::size_t i = 0; i < bulkBytes; i += blockBytes) {
-                command.payload[i] = static_cast<char>(i / blockBytes);
-            }
+        if (options_.bulkOutput() && command.payload == "bulk") {
+            if (!options_.soak) fillBulk(command.payload);
         } else if (!command.payload.starts_with("CAST ")) {
             command.payload = "REPLY " + command.payload;
         }
@@ -93,6 +130,10 @@ void Gateway::startLogic() {
         GW_CHECK(management_.executor().post([this, command = std::move(command)]() mutable {
             output(std::move(command));
         }) == PostResult::Accepted);
+        if (queueGates_) {
+            auto gate = std::move(queueGates_);
+            gate->posted.pause();
+        }
     });
     logic_->start();
 }
@@ -109,7 +150,7 @@ net::InetAddress Gateway::start() {
         GW_CHECK(slot < workerExits_.size());
         workerExits_[slot].set_value_at_thread_exit();
     });
-    if (options_.pressure == Pressure::SlowReader) configurePressure();
+    if (options_.bulkOutput()) configurePressure();
     server_.setAdmissionOptions({.unauthenticatedTimeout = 15s});
     server_.setConnectionCallback([this](const auto& conn) { connectionChanged(conn); });
     server_.setMessageCallback([this](const auto& conn, net::Buffer* input) {
@@ -128,6 +169,11 @@ net::InetAddress Gateway::start() {
         decode(stream, bytes);
     });
     server_.start();
+    if (options_.continuous) {
+        static std::atomic<unsigned> starts{0};
+        GW_CHECK(++starts == 1);
+        std::printf("ol server starts=1 port=%u\n", static_cast<unsigned>(server_.listenAddress().port()));
+    }
     return server_.listenAddress();
 }
 
@@ -137,7 +183,8 @@ void Gateway::connectionChanged(const net::TcpConnectionPtr& conn) {
     GW_CHECK(!management_.isInLoopThread() && owner != logicThread_);
     if (conn->connected()) {
         const Id id = nextId_++;
-        if (options_.pressure == Pressure::SlowReader) conn->setSendBufferSize(16 * 1024);
+        GW_CHECK(!options_.continuous || options_.churn || options_.sustainedOutput() || id <= 2);
+        if (options_.bulkOutput()) conn->setSendBufferSize(16 * 1024);
         auto stream = std::make_shared<Stream>();
         stream->endpoint = std::make_shared<transport::TcpTransportEndpoint>(
             transport::TransportSessionId{id}, conn);
@@ -145,6 +192,12 @@ void Gateway::connectionChanged(const net::TcpConnectionPtr& conn) {
         GW_CHECK(management_.executor().post(
             [this, id, owner, endpoint = stream->endpoint, weak = std::weak_ptr(conn)] {
                 management_.assertInLoopThread();
+                if (options_.churn || options_.sustainedOutput()) {
+                    GW_CHECK(owners_.size() < (options_.soak ? 42U : options_.isolation() ? 11U : 6U));
+                    GW_CHECK(id == retired_ + owners_.size() + 1);
+                    std::printf("ol connected=%llu owner=%zu\n", static_cast<unsigned long long>(id),
+                                std::hash<std::thread::id>{}(owner));
+                }
                 GW_CHECK(owners_.emplace(id, owner).second);
                 auto [position, inserted] = clients_.try_emplace(id);
                 GW_CHECK(inserted);
@@ -152,16 +205,18 @@ void Gateway::connectionChanged(const net::TcpConnectionPtr& conn) {
                 position->second.connection = weak;
                 connections_.push_back(weak);
                 endpoints_.push_back(endpoint);
+                if (options_.resources) trackResources();
             }) == PostResult::Accepted);
     } else {
         auto stream = std::any_cast<std::shared_ptr<Stream>>(conn->getContext());
         stream->closed = true;
-        if (options_.pressure == Pressure::SlowReader) {
+        if (options_.bulkOutput()) {
             checkDrainedConnection(conn, stream->endpoint->id().value);
         }
-        GW_CHECK(management_.executor().post([this, id = stream->endpoint->id().value, owner] {
+        GW_CHECK(management_.executor().post([this, id = stream->endpoint->id().value, owner,
+                                             info = conn->closeInfo()] {
             GW_CHECK(owners_.at(id) == owner);
-            disconnect(id);
+            disconnect(id, info);
         }) == PostResult::Accepted);
     }
 }
@@ -184,9 +239,12 @@ void Gateway::decode(const std::shared_ptr<Stream>& stream, std::string_view byt
     const auto post = management_.executor().post(
         [this, id, buffered, continuation, frames = std::move(result.frames)]() mutable {
             management_.assertInLoopThread();
-            seen_.buffered = buffered;
-            if (continuation) ++seen_.continuations[id];
-            if (!frames.empty()) seen_.batches[id].push_back(frames.size());
+            if (auto it = clients_.find(id); it != clients_.end()) it->second.buffered = buffered;
+            if (options_.resources) peaks_.framing = std::max(peaks_.framing, buffered);
+            if (!options_.continuous) {
+                if (continuation) ++seen_.continuations[id];
+                if (!frames.empty()) seen_.batches[id].push_back(frames.size());
+            }
             for (auto& frame : frames) receive(id, std::move(frame));
         });
     GW_CHECK(post == PostResult::Accepted);
@@ -205,13 +263,33 @@ void Gateway::clearPending(Client& client) {
     client.bytes = 0;
 }
 
-void Gateway::disconnect(Id id) {
+void Gateway::disconnect(Id id, std::optional<net::TcpConnectionCloseInfo> info) {
     management_.assertInLoopThread();
     auto& client = clients_.at(id);
     clearPending(client);
     const bool old = original_.tracked() && original_.transportId().value == id;
     if (old) GW_CHECK(client.phase == Phase::Closing);
-    if (old && options_.rebindUnderPressure()) {
+    if (options_.soak && id > 8) {
+        GW_CHECK(info && running_ && !client.buffered && client.binding.tracked());
+        using Reason = net::TcpConnectionCloseReason;
+        if (!client.binding.isCurrent()) {
+            GW_CHECK(client.phase == Phase::Closing && info->reason == Reason::ForcedShutdown);
+            record("old-close", client.binding, 0, 0);
+        } else if (client.player == "reset") {
+            GW_CHECK(info->reason == Reason::Reset && info->nativeError != 0);
+            record("reset", client.binding, 0, 0);
+        } else {
+            GW_CHECK(info->reason == Reason::PeerEof);
+            record("peer-eof", client.binding, 0, 0);
+        }
+        retireBinding(id, client.binding);
+    } else if (options_.churn && id > 2) {
+        GW_CHECK(info && running_);
+        guestClosed(id, client, *info);
+    } else if (options_.isolation() && id > 2) {
+        GW_CHECK(info && running_);
+        checkPressureClose(id, client, *info);
+    } else if (old && options_.rebindUnderPressure()) {
         // Delay only the application notification until stop admission.
         // Neither the original connection nor its endpoint is retained.
         GW_CHECK(running_ && !deferredOffline_ && !client.binding.isCurrent());
@@ -249,7 +327,8 @@ void Gateway::receive(Id id, std::string frame) {
         client.player = frame.substr(5);
         players_.push_back(client.player);
         client.phase = Phase::Binding;
-        const bool replacing = options_.stage != Stage::None && sessions_.findByPlayer(client.player);
+        const bool replacing = (options_.stage != Stage::None || options_.churn) &&
+                               sessions_.findByPlayer(client.player);
         if (replacing && options_.stage == Stage::Queued) {
             GW_CHECK(logicOwner_.executor().post([this] {
                 logicOwner_.assertInLoopThread();
@@ -297,15 +376,18 @@ bool Gateway::finishBinding(Id id) {
     auto connection = client.connection.lock();
     GW_CHECK(connection);
     const auto previous = sessions_.findByPlayer(client.player);
-    if (previous) {
+    if (options_.isolation()) GW_CHECK(!previous);
+    const auto prior = previous ? previous->binding() : session::SessionBinding{};
+    if (previous && !options_.churn && !options_.soak) {
         GW_CHECK(!original_.tracked() && observe().readyToReplace);
         // The manager reuses PlayerSession. Preserve its original value
         // before authenticate changes the view and requests TCP close.
-        original_ = previous->binding();
+        original_ = prior;
         GW_CHECK(original_.tracked() && original_.isCurrent());
         record("replace", original_, 0, 0);
         if (options_.stage == Stage::Dispatch) checkReservation();
     }
+    if (options_.continuous) now_ = Clock::now();
     auto bound = sessions_.authenticate(client.player, client.endpoint, now_);
     GW_CHECK(bound.dispatch == gamenet::DispatchResult::Accepted);
     GW_CHECK(bound.session);
@@ -318,7 +400,23 @@ bool Gateway::finishBinding(Id id) {
     GW_CHECK(sessions_.findByPlayer(client.player) == bound.session);
     GW_CHECK(sessions_.findByTransport({id}) == bound.session);
     client.phase = Phase::Online;
-    if (previous) {
+    if (options_.churn && id > 2) {
+        guestBound(client, prior);
+    } else if (options_.soak && id > 8) {
+        guestSessions_.push_back(bound.session);
+        if (previous) {
+            GW_CHECK(client.player == "swap" && !prior.isCurrent());
+            GW_CHECK(prior.sessionId() == client.binding.sessionId());
+            GW_CHECK(prior.generation() < client.binding.generation());
+            GW_CHECK(!sessions_.findByTransport(prior.transportId()));
+            clients_.at(prior.transportId().value).phase = Phase::Closing;
+            record("superseded", prior, 0, 0);
+            record("rebound", client.binding, 0, 0);
+            ++rebounds_;
+        }
+    } else if (options_.isolation() && id > 2) {
+        guestSessions_.push_back(bound.session);
+    } else if (previous) {
         clients_.at(original_.transportId().value).phase = Phase::Closing;
         replacement_ = client.binding;
         checkReplacement();
@@ -326,6 +424,7 @@ bool Gateway::finishBinding(Id id) {
         if (options_.stage == Stage::Dispatch) checkReservation();
     }
     ++seen_.bound;
+    if (options_.resources) trackResources();
     auto pending = std::move(client.pending);
     clearPending(client);
     reply(client, "JOINED " + client.player);
@@ -362,7 +461,21 @@ void Gateway::resumeManagement() {
 }
 
 void Gateway::submit(Client& client, std::string payload) {
+    if (options_.continuous) {
+        now_ = Clock::now();
+        if (options_.churn) sweepGuest();
+        else if (expiring_) {
+            const auto current = sessions_.findByTransport(client.endpoint->id());
+            GW_CHECK(current && current->transportId().value <= 2 && now_ - current->lastActivity() < 5s);
+        }
+        else GW_CHECK(sessions_.expireIdle(now_) == 0);
+    }
     GW_CHECK(client.binding.isCurrent() && sessions_.heartbeat(client.endpoint->id(), now_));
+    if (options_.continuous && payload.starts_with("PING ")) {
+        const auto current = sessions_.findByTransport(client.endpoint->id());
+        GW_CHECK(current && current->lastActivity() == now_);
+        record("heartbeat", client.binding, seen_.submitted + seen_.queueFull + 1, payload.size());
+    }
     game::GameCommand command;
     command.sessionId = client.binding.sessionId();
     command.transportId = client.endpoint->id();
@@ -373,8 +486,12 @@ void Gateway::submit(Client& client, std::string payload) {
     const auto bytes = command.payload.size();
     const auto result = logic_->submit(std::move(command));
     if (result == game::SubmitResult::QueueFull) {
-        GW_CHECK(options_.pressure == Pressure::LogicQueue && request == 2);
-        GW_CHECK(client.player == "rejected" && seen_.queueFull == 0);
+        if (options_.isolation()) {
+            GW_CHECK(client.player == "excess");
+        } else {
+            GW_CHECK(options_.pressure == Pressure::LogicQueue && request == 2);
+            GW_CHECK(client.player == "rejected" && seen_.queueFull == 0);
+        }
         ++seen_.queueFull;
         client.phase = Phase::Closing;
         GW_CHECK(client.endpoint->requestClose(transport::CloseReason::Overloaded) ==
@@ -384,6 +501,7 @@ void Gateway::submit(Client& client, std::string payload) {
     }
     GW_CHECK(result == game::SubmitResult::Accepted);
     ++seen_.submitted;
+    if (options_.resources) trackResources();
     record("admitted", client.binding, request, bytes);
 }
 
@@ -393,8 +511,16 @@ void Gateway::output(game::GameCommand command) {
     ++seen_.outputs;
     const bool logicDrop = options_.stage == Stage::Queued || options_.stage == Stage::Handler;
     const bool rejected = options_.pressure == Pressure::LogicQueue && seen_.outputs > 1;
-    GW_CHECK(command.requestId == seen_.outputs + (logicDrop || rejected));
-    record("output", command.binding, command.requestId, command.payload.size());
+    const auto skipped = options_.churn ? logic_->queueSnapshot().droppedStale
+                                        : static_cast<std::size_t>(logicDrop || rejected);
+    if (options_.isolation()) {
+        GW_CHECK(command.requestId > lastOutput_);
+        lastOutput_ = command.requestId;
+    } else {
+        GW_CHECK(command.requestId == seen_.outputs + skipped);
+    }
+    record("output", command.binding, command.requestId,
+           options_.soak && command.payload == "bulk" ? bulkBytes : command.payload.size());
     if (options_.stage == Stage::Management && command.requestId == 1) {
         GW_CHECK(command.binding.isCurrent() && !heldOutput_);
         heldOutput_ = std::move(command);
@@ -420,7 +546,8 @@ void Gateway::consume(game::GameCommand command) {
 }
 
 void Gateway::reply(const Client& client, std::string payload, Id request) {
-    auto encoded = encoder_.encode(payload);
+    const bool reference = options_.soak && payload == "bulk";
+    auto encoded = reference ? std::optional<std::string>(std::in_place) : encoder_.encode(payload);
     GW_CHECK(encoded);
     const auto executor = client.endpoint->ownerExecutor();
     if (options_.stage == Stage::Owner && request == 1) {
@@ -430,7 +557,9 @@ void Gateway::reply(const Client& client, std::string payload, Id request) {
         }) == PostResult::Accepted);
     }
     const auto post = executor.post(
-        [this, endpoint = client.endpoint, binding = client.binding, request, frame = std::move(*encoded)] {
+        [this, endpoint = client.endpoint, binding = client.binding, request, reference,
+         owned = std::move(*encoded)] {
+            const std::string_view frame = reference ? std::string_view(soakFrame_) : std::string_view(owned);
             GW_CHECK(endpoint->ownerExecutor().isInOwnerThread());
             GW_CHECK(running_ && binding.tracked() && binding.transportId() == endpoint->id());
             if (!binding.isCurrent()) {
@@ -439,13 +568,32 @@ void Gateway::reply(const Client& client, std::string payload, Id request) {
                 ++ownerDrops_;
                 return;
             }
-            if (options_.pressure == Pressure::SlowReader && frame.size() > bulkBytes) {
+            if (options_.bulkOutput() && frame.size() > bulkBytes) {
                 // One frame, many bounded sends. A single large WSASend can
                 // complete before the peer has drained its receive buffer.
+                std::size_t segment = blockBytes;
+#ifdef _WIN32
+                // Group the original wire blocks into four independent
+                // Windows sends plus the four-byte tail. Keep short GW
+                // cases exercising the fine-grained queue.
+                if (options_.sustainedOutput()) segment = batchBytes;
+#ifdef GATEWAY_ALLOCATION_PROBE
+                if (options_.resources) {
+                    segment = probe::segment();
+                    probe::beginBulk();
+                }
+#endif
+#endif
                 std::string_view remaining(frame);
                 while (!remaining.empty()) {
-                    const auto chunk = remaining.substr(0, blockBytes);
+                    const auto chunk = remaining.substr(0, segment);
+#ifdef GATEWAY_ALLOCATION_PROBE
+                    if (options_.resources && chunk.size() == segment) probe::enterSend();
+#endif
                     GW_CHECK(endpoint->send(chunk) == transport::EndpointResult::Accepted);
+#ifdef GATEWAY_ALLOCATION_PROBE
+                    if (options_.resources && chunk.size() == segment) probe::leaveSend();
+#endif
                     remaining.remove_prefix(chunk.size());
                 }
             } else {
@@ -467,9 +615,9 @@ void Gateway::fanout(std::string payload) {
         if (current) targets.emplace_back(current->endpoint(), current->binding());
     }
     auto encoded = encoder_.encode(payload);
-    GW_CHECK(encoded && targets.size() == 2);
+    GW_CHECK(encoded && targets.size() == options_.targets());
     auto plan = router_.route(std::make_shared<const std::string>(std::move(*encoded)), targets);
-    GW_CHECK(plan.accepted() == 2 && plan.batchCount() == 2 && plan.dropped() == 0);
+    GW_CHECK(plan.accepted() == options_.targets() && plan.batchCount() == 2 && plan.dropped() == 0);
     if (options_.stage == Stage::Plan || options_.stage == Stage::Dispatch) {
         GW_CHECK(plan.payload()->size() == castBytes);
         if (!progress_.empty()) {
@@ -497,12 +645,22 @@ void Gateway::fanout(std::string payload) {
 
 void Gateway::dispatch(broadcast::BroadcastPlan plan) {
     management_.assertInLoopThread();
+    GW_CHECK(!options_.continuous || progress_.empty());
     const auto immediate = progress_.empty() && options_.stage == Stage::Plan ? 1U : 0U;
     auto result = dispatcher_.dispatch(std::move(plan));
-    GW_CHECK(result.scheduledEndpoints == 2 - immediate && result.scheduledTasks == 2 - immediate);
+    if (seed_) {
+        GW_CHECK(options_.isolation() && result.progress && result.droppedEndpoints == 1);
+        GW_CHECK(result.scheduledTasks == 1 && result.scheduledEndpoints == 1);
+        GW_CHECK(result.reasonCount(broadcast::BroadcastReason::OwnerOutstandingByteLimit) == 1);
+        progress_.push_back(std::move(result.progress));
+        if (options_.resources) trackResources();
+        return;
+    }
+    GW_CHECK(result.scheduledEndpoints == options_.targets() - immediate && result.scheduledTasks == 2 - immediate);
     GW_CHECK(result.droppedEndpoints == immediate && result.progress);
     GW_CHECK(result.reasonCount(broadcast::BroadcastReason::OfflineSession) == immediate);
     progress_.push_back(std::move(result.progress));
+    if (options_.resources) trackResources();
 }
 
 void Gateway::checkReservation() const {
@@ -528,6 +686,12 @@ void Gateway::checkBroadcastMetric(const broadcast::BroadcastMetric& metric) {
     GW_CHECK(management_.executor().post([this, owner, metric] {
         const auto id = metric.transportId.value;
         if (metric.event == broadcast::BroadcastMetricEvent::Dropped) {
+            if (options_.isolation()) {
+                GW_CHECK(seed_ && id == 1 && management_.isInLoopThread() && owner == std::this_thread::get_id());
+                GW_CHECK(metric.reason == broadcast::BroadcastReason::OwnerOutstandingByteLimit);
+                record("OwnerOutstandingByteLimit", clients_.at(id).binding, ++byteRejects_, metric.payloadBytes);
+                return;
+            }
             GW_CHECK(metric.reason == broadcast::BroadcastReason::OfflineSession);
             GW_CHECK(original_.tracked() && original_.transportId().value == id);
             const bool queued = options_.stage == Stage::Dispatch;
@@ -562,11 +726,12 @@ Observations Gateway::observe() const {
     const auto queue = logic_->queueSnapshot();
     result.queueDepth = queue.depth;
     result.queueBytes = queue.queuedBytes;
+    result.unicasts = sent_.load();
     result.highWater = highWater_.load();
     // Receipt of the login reply may precede IOCP write completion. Each
     // scope releases independently, even when no capacity limit is set.
     const auto memory = server_.outputMemoryStats();
-    if (options_.pressure == Pressure::SlowReader) GW_CHECK(memory.global);
+    if (options_.bulkOutput()) GW_CHECK(memory.global);
     result.pendingScopes = (memory.server.pendingBytes != 0) +
                            (memory.global && memory.global->pendingBytes != 0);
     for (const auto& loop : memory.loops) result.pendingScopes += loop.pendingBytes != 0;
@@ -607,13 +772,110 @@ Observations Gateway::observe() const {
     }
     for (const auto& [id, client] : clients_) {
         if (client.phase == Phase::Binding) result.attempt = id;
-        if (client.phase == Phase::Online && seen_.submitted == 0) {
+        result.buffered += client.buffered;
+        if (client.phase == Phase::Online) {
             if (auto conn = client.connection.lock()) result.pendingScopes += conn->pendingOutputBytes() != 0;
         }
         result.pendingFrames += client.pending.size();
         result.pendingBytes += client.bytes;
     }
     return result;
+}
+
+// Each checkpoint follows the last expected receipt
+// or cancellation and precedes the next request. No owner waits for another.
+bool Gateway::onlineSettled(std::size_t live, std::size_t retired) {
+    management_.assertInLoopThread();
+    GW_CHECK(running_ && workersStarted_ == workerExits_.size());
+    const auto s = observe();
+    const auto admission = server_.admissionStats();
+    if (s.connections != live || s.baseConnections != live || s.online != live ||
+        s.disconnected != retired || admission.activeConnections != live ||
+        admission.authenticated != s.bound || s.pendingScopes || s.buffered ||
+        s.pendingFrames || s.pendingBytes || s.queueDepth || s.queueBytes ||
+        s.submitted != s.outputs + (options_.churn ? s.logicDrops : 0) ||
+        s.completedBroadcasts != seen_.completedBroadcasts + progress_.size() ||
+        s.unicasts + s.completedBroadcasts != s.bound + s.outputs) return false;
+
+    const auto budgets = dispatcher_.outstandingStats();
+    GW_CHECK(budgets.global.accepting && logic_->queueSnapshot().accepting);
+    if (budgets.global.tasks || budgets.global.bytes) return false;
+    for (const auto& owner : budgets.owners) {
+        if (owner.tasks || owner.bytes) return false;
+    }
+    const auto expired = [](const auto& witnesses) {
+        return static_cast<std::size_t>(std::count_if(witnesses.begin(), witnesses.end(),
+            [](const auto& weak) { return weak.expired(); }));
+    };
+    GW_CHECK(retired >= retired_ && owners_.size() == live + retired - retired_);
+    GW_CHECK(connections_.size() == owners_.size() && endpoints_.size() == owners_.size());
+    GW_CHECK(timers_.size() + (options_.churn ? retired_ / 2 : 0) == s.cancelled);
+    if (expired(connections_) != retired - retired_ || expired(endpoints_) != retired - retired_ ||
+        expired(timers_) != timers_.size()) return false;
+
+    GW_CHECK(!heldOutput_ && !heldPlan_ && !deferredOffline_);
+    for (const auto& [id, owner] : owners_) {
+        if (!clients_.contains(id)) GW_CHECK(!sessions_.findByTransport({id}));
+    }
+    for (const auto& player : players_) {
+        if (const auto current = sessions_.findByPlayer(player)) {
+            GW_CHECK(clients_.at(current->transportId().value).player == player);
+        }
+    }
+    if (options_.churn && retired && !pruneGuests(retired)) return false;
+    if (options_.isolation() && !prunePressure(retired)) return false;
+    if (options_.soak && !pruneWave(retired)) return false;
+    if (options_.continuous && !settleWindow()) return false;
+    for (const auto& [id, client] : clients_) {
+        const auto current = sessions_.findByTransport({id});
+        GW_CHECK(current && current == sessions_.findByPlayer(client.player));
+        GW_CHECK(client.phase == Phase::Online && !client.timer.valid());
+        GW_CHECK(!client.connection.expired() && current->endpoint() == client.endpoint);
+        GW_CHECK(client.binding.tracked() && client.binding.isCurrent());
+        GW_CHECK(client.binding.transportId().value == id &&
+                 client.binding.sessionId() == current->sessionId() &&
+                 client.binding.generation() == current->binding().generation());
+        record("resident", client.binding, 0, 0);
+    }
+    std::printf("online live=%zu retired=%zu commands=%zu broadcasts=%zu cancelled=%zu "
+                "pending=0 bytes=0 timers=0\n",
+                live, retired, s.submitted, s.completedBroadcasts, s.cancelled);
+    return true;
+}
+
+// Management consumes the posted broadcast metrics. A complete progress
+// snapshot may precede the last metric. Retry before admitting more work.
+bool Gateway::settleWindow() {
+    management_.assertInLoopThread();
+    GW_CHECK(owners_.size() == options_.targets() && owners_.at(1) != owners_.at(2));
+    GW_CHECK(players_.size() == options_.targets() && timers_.empty() && seen_.bound == options_.targets() + retired_);
+    GW_CHECK(seen_.batches.empty() && seen_.continuations.empty());
+    const auto window = seen_.completedBroadcasts + progress_.size();
+    if (options_.churn) {
+        GW_CHECK(retired_ == 4 * window && logic_->queueSnapshot().droppedStale == window);
+        GW_CHECK(seen_.submitted == 8 * window + 40 * expiredGuests_);
+    } else if (options_.sustainedOutput()) {
+        GW_CHECK(!seed_ && !expiring_ && seen_.submitted == seen_.outputs);
+    } else {
+        GW_CHECK(seen_.submitted == 5 * window);
+    }
+    if (window != 0) {
+        GW_CHECK(progress_.size() == 1);
+        const auto p = progress_.front()->snapshot();
+        GW_CHECK(p.complete && p.scheduledEndpoints == options_.targets() && p.acceptedEndpoints == options_.targets());
+        GW_CHECK(!p.droppedEndpoints && !p.outstandingTasks && !p.outstandingBytes);
+        for (Id id = 1; id <= options_.targets(); ++id) {
+            if (scheduled_[id] != window || delivered_[id] != window) return false;
+        }
+        ++seen_.completedBroadcasts;
+        progress_.clear();
+    }
+    GW_CHECK(sessions_.expireIdle(Clock::now()) == 0);
+    const std::hash<std::thread::id> hash;
+    std::printf("ol owners m=%zu l=%zu n1=%zu n2=%zu port=%u progress=%zu batches=%zu\n",
+                hash(std::this_thread::get_id()), hash(logicThread_), hash(owners_.at(1)), hash(owners_.at(2)),
+                static_cast<unsigned>(server_.listenAddress().port()), progress_.size(), seen_.batches.size());
+    return true;
 }
 
 void Gateway::advance(std::chrono::milliseconds offset, std::size_t expected) {
@@ -636,7 +898,8 @@ net::TcpServerStopFuture Gateway::stop(std::size_t expectedOnline, std::size_t c
                                        bool pendingOutput) {
     management_.assertInLoopThread();
     const bool logicDrop = options_.stage == Stage::Queued || options_.stage == Stage::Handler;
-    GW_CHECK(seen_.submitted == commands && seen_.outputs + logicDrop == commands);
+    const auto drops = options_.churn ? seen_.completedBroadcasts : static_cast<std::size_t>(logicDrop);
+    GW_CHECK(seen_.submitted == commands && seen_.outputs + drops == commands);
     GW_CHECK(ownerDrops_ == (options_.stage == Stage::Owner ? 1U : 0U));
     GW_CHECK(heldOutput_.has_value() == options_.rebindUnderPressure() && !heldPlan_);
     GW_CHECK(deferredOffline_.has_value() == options_.rebindUnderPressure());
@@ -684,8 +947,14 @@ void Gateway::retireLogic(std::size_t commands) {
     GW_CHECK(dropped.droppedCommands == 0 && dropped.droppedBytes == 0);
     const bool skipped = options_.stage == Stage::Queued;
     GW_CHECK(handled_ + skipped == commands && queue.accepted == commands && queue.rejectedStale == 0);
-    GW_CHECK(queue.droppedStale == (skipped || options_.stage == Stage::Handler ? 1U : 0U));
-    GW_CHECK(queue.rejectedFull == (options_.pressure == Pressure::LogicQueue ? 1U : 0U));
+    GW_CHECK(!handlerGate_ && !queueGates_);
+    GW_CHECK(queue.droppedStale == revokedHandlers_ + (skipped || options_.stage == Stage::Handler ? 1U : 0U));
+    if (options_.isolation()) {
+        GW_CHECK(queue.rejectedFull == 2 * (commands / 82) && queue.depthHighWatermark == 4);
+        GW_CHECK(queue.bytesHighWatermark == 64);
+    } else {
+        GW_CHECK(queue.rejectedFull == (options_.pressure == Pressure::LogicQueue ? 1U : 0U));
+    }
     GW_CHECK(queue.rejectedPayload == 0 && queue.rejectedStopped == 0);
     std::printf("logic accepted=%zu handled=%zu rejectedStale=%zu droppedStale=%zu\n",
                 queue.accepted, handled_, queue.rejectedStale, queue.droppedStale);
@@ -700,7 +969,8 @@ void Gateway::checkBudgetEmpty(bool accepting, std::size_t owners) const {
     GW_CHECK(stats.global.rejectedGlobalByteReservations == 0);
     for (const auto& owner : stats.owners) {
         GW_CHECK(owner.tasks == 0 && owner.bytes == 0);
-        GW_CHECK(owner.rejectedTaskReservations == 0 && owner.rejectedByteReservations == 0);
+        const auto expected = options_.isolation() && owner.ownerId == heldOwner_ ? byteRejects_ : 0U;
+        GW_CHECK(owner.rejectedTaskReservations == 0 && owner.rejectedByteReservations == expected);
         if (options_.stage == Stage::Plan || options_.stage == Stage::Dispatch) {
             GW_CHECK(owner.peakTasks == 1 && owner.peakBytes == castBytes);
         }
@@ -712,7 +982,17 @@ void Gateway::verifyReleased(std::size_t peers, std::size_t broadcasts) {
     management_.assertInLoopThread();
     GW_CHECK(management_.callbackExceptionCount() == 0);
     GW_CHECK(clients_.empty() && sessions_.size() == 0 && server_.connectionCount() == 0);
-    GW_CHECK(seen_.disconnected == peers && owners_.size() == peers);
+    GW_CHECK(seen_.disconnected == peers && owners_.size() + retired_ == peers);
+    GW_CHECK(late_.empty() && guestSessions_.empty());
+    if (options_.churn) GW_CHECK(retired_ == 4 * broadcasts && rebounds_ == 2 * broadcasts);
+    if (options_.soak) {
+        GW_CHECK(retired_ == 34 * highWater_ && rebounds_ == 2 * highWater_);
+        GW_CHECK(!seen_.stale && !seen_.queueFull && !seen_.cancelled);
+    }
+    if (options_.isolation()) {
+        GW_CHECK(!seed_ && !expiring_ && 6 * byteRejects_ == broadcasts);
+        GW_CHECK(highWater_ == byteRejects_ && retired_ == 16 * byteRejects_ && seen_.queueFull == 2 * byteRejects_);
+    }
     const auto admission = server_.admissionStats();
     GW_CHECK(admission.accepted == peers && admission.activeConnections == 0);
     GW_CHECK(admission.authenticated == seen_.bound && admission.authenticationTimedOut == 0);
@@ -734,14 +1014,19 @@ void Gateway::verifyReleased(std::size_t peers, std::size_t broadcasts) {
         GW_CHECK(worker.get_future().wait_for(0s) == std::future_status::ready);
     }
     GW_CHECK(workers.size() == (peers == 0 ? 0U : 2U));
+    if (options_.soak) {
+        GW_CHECK(soakFrame_.size() == bulkBytes + 4);
+        std::string{}.swap(soakFrame_);
+    }
     GW_CHECK(!workers.contains(std::this_thread::get_id()));
     GW_CHECK(!workers.contains(logicThread_) && logicThread_ != std::this_thread::get_id());
     for (const auto& name : players_) GW_CHECK(!sessions_.findByPlayer(name));
     for (const auto& connection : connections_) GW_CHECK(connection.expired());
     for (const auto& endpoint : endpoints_) GW_CHECK(endpoint.expired());
     for (const auto& timer : timers_) GW_CHECK(timer.expired());
-    GW_CHECK(timers_.size() == seen_.cancelled);
-    GW_CHECK(progress_.size() == broadcasts);
+    GW_CHECK(timers_.size() + (options_.churn ? retired_ / 2 : 0) == seen_.cancelled);
+    GW_CHECK(seen_.completedBroadcasts + progress_.size() == broadcasts);
+    if (options_.continuous) GW_CHECK(progress_.empty());
     for (std::size_t i = 0; i < progress_.size(); ++i) {
         const auto result = progress_[i]->snapshot();
         const auto lost = i == 0 && revokeTarget ? 1U : 0U;
@@ -755,8 +1040,9 @@ void Gateway::verifyReleased(std::size_t peers, std::size_t broadcasts) {
     }
     checkBudgetEmpty(false, broadcasts == 0 ? 0 : 2);
     const auto memory = server_.outputMemoryStats();
-    if (options_.pressure == Pressure::SlowReader) checkOutputBudgets(false);
+    if (options_.bulkOutput()) checkOutputBudgets(false);
     GW_CHECK(memory.server.pendingBytes == 0);
+    GW_CHECK(!memory.global || memory.global->pendingBytes == 0);
     for (const auto& loop : memory.loops) GW_CHECK(loop.pendingBytes == 0);
     std::printf("owners=4 peers=%zu bound=%zu commands=%zu unicasts=%zu broadcasts=%zu "
                 "cancelled=%zu stale=%zu Drained remaining=0\n",
