@@ -1,139 +1,17 @@
 // Copyright 2026 Yanqing Xu
 // SPDX-License-Identifier: Apache-2.0
 
-#include "Gateway.h"
-#include "Peer.h"
-
-#include <gamenet/core/net/EventLoopThread.h>
+#include "Scenario.h"
 
 #include <charconv>
 #include <future>
-#include <initializer_list>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace gateway {
-
-void expectBulk(Peer& peer) {
-    std::string expected;
-    for (int block = 0; block < 256; ++block) {
-        expected.push_back(static_cast<char>(block));
-        expected.append(blockBytes - 1, 'x');
-    }
-    peer.expect(expected);
-}
-
-class Scenario {
-public:
-    explicit Scenario(Options options = {}) {
-        on(management_, [&] {
-            gateway_ = std::make_unique<Gateway>(management_, logic_, options, gate_);
-        });
-        on(logic_, [&] { gateway_->startLogic(); });
-        address = on(management_, [&] { return gateway_->start(); });
-    }
-
-    net::InetAddress address;
-
-    template<class Predicate>
-    Observations wait(const char* stage, Predicate ready) {
-        const auto deadline = Clock::now() + 5s;
-        for (;;) {
-            auto state = on(management_, [&] { return gateway_->observe(); });
-            if (ready(state)) return state;
-            if (Clock::now() >= deadline) {
-                std::fprintf(stderr, "timeout at %s: connected=%zu online=%zu buffered=%zu "
-                             "pending=%zu commands=%zu outputs=%zu stale=%zu offline=%zu "
-                             "late=%zu outstanding=%zu depth=%zu bytes=%zu full=%zu "
-                             "highWater=%zu pendingScopes=%zu\n", stage, state.connections,
-                             state.online, state.buffered, state.pendingFrames,
-                             state.submitted, state.outputs, state.logicDrops, state.offlineTargets,
-                             state.lateDisconnects, state.outstandingTasks, state.queueDepth,
-                             state.queueBytes, state.queueFull, state.highWater, state.pendingScopes);
-                std::abort();
-            }
-            std::this_thread::sleep_for(1ms);
-        }
-    }
-
-    void bind(Id attempt, bool expected) {
-        GW_CHECK(on(management_, [&] { return gateway_->finishBinding(attempt); }) == expected);
-    }
-
-    void advance(std::chrono::milliseconds offset, std::size_t expired = 0) {
-        on(management_, [&] { gateway_->advance(offset, expired); });
-    }
-
-    void resume(Stage stage) {
-        if (stage == Stage::Management || stage == Stage::Plan) {
-            on(management_, [&] { gateway_->resumeManagement(); });
-        } else {
-            gate_.release();
-        }
-    }
-
-    void checkSlowReader(bool paused) {
-        auto result = on(management_, [&] { return gateway_->checkSlowReader(paused); });
-        GW_CHECK(result.wait_for(5s) == std::future_status::ready);
-        result.get();
-    }
-
-    void holdLogic() {
-        GW_CHECK(logic_.executor().post([this] { gate_.pause(); }) == net::PostResult::Accepted);
-        wait("logic gate", [](const auto& s) { return s.gateEntered; });
-    }
-
-    void releaseLogic() { gate_.release(); }
-
-    void drain(std::initializer_list<Peer*> active, std::size_t peers,
-               std::size_t commands, std::size_t broadcasts = 0, Peer* pendingOutput = nullptr) {
-        wait("before drain", [&](const auto& s) {
-            return s.connections == active.size() && s.online == active.size() &&
-                   s.baseConnections == active.size() && s.outputs + s.logicDrops == commands &&
-                   s.completedBroadcasts == broadcasts && s.outstandingTasks == 0 &&
-                   (commands != 0 || s.pendingScopes == 0);
-        });
-        auto done = on(management_, [&] {
-            return gateway_->stop(active.size(), commands, pendingOutput != nullptr);
-        });
-        // The zero deadline of a second observer must not shorten the drain.
-        const auto repeated = gateway_->observeStop();
-        if (active.size() != 0) {
-            GW_CHECK(done.wait_for(0s) == std::future_status::timeout);
-            GW_CHECK(repeated.wait_for(0s) == std::future_status::timeout);
-        }
-        on(logic_, [&] { gateway_->retireLogic(commands); });
-        if (pendingOutput) expectBulk(*pendingOutput);
-        for (auto* peer : active) peer->expectEof();
-        // Received all bytes and FIN, but the peer write halves are still open.
-        if (active.size() != 0) GW_CHECK(done.wait_for(0s) == std::future_status::timeout);
-        for (auto* peer : active) peer->close();
-        GW_CHECK(done.wait_for(7s) == std::future_status::ready);
-        const auto late = gateway_->observeStop();
-        GW_CHECK(repeated.wait_for(0s) == std::future_status::ready);
-        GW_CHECK(late.wait_for(0s) == std::future_status::ready);
-        GW_CHECK(&done.get() == &repeated.get() && &done.get() == &late.get());
-        GW_CHECK(done.get().outcome == net::TcpServerStopOutcome::Drained);
-        GW_CHECK(done.get().initialConnectionCount == active.size());
-        GW_CHECK(done.get().forcedConnectionCount == 0);
-        // Join has completed. All worker notifications precede this final
-        // management barrier. The logic owner is still alive.
-        on(management_, [&] {
-            gateway_->verifyReleased(peers, broadcasts);
-            gateway_.reset();
-        });
-        GW_CHECK(&done.get() == &late.get() && done.get().outcome == net::TcpServerStopOutcome::Drained);
-        std::printf("drain observers=3 initial=%zu forced=0 backlog=%d workerExits=2\n",
-                    done.get().initialConnectionCount, pendingOutput != nullptr);
-        logicThread_.stop();
-        managementThread_.stop();
-    }
-
-private:
-    TestGate gate_;
-    net::EventLoopThread managementThread_, logicThread_;
-    net::EventLoop& management_ = *managementThread_.startLoop();
-    net::EventLoop& logic_ = *logicThread_.startLoop();
-    std::unique_ptr<Gateway> gateway_;
-};
 
 void join(Peer& peer, const std::string& player) {
     peer.write(wire("JOIN " + player));
@@ -152,6 +30,160 @@ void owners() {
     a.expect("CAST 1");
     b.expect("CAST 1");
     scenario.drain({&a, &b}, 2, 3, 1);
+}
+
+static int processId() {
+#ifdef _WIN32
+    return _getpid();
+#else
+    return static_cast<int>(getpid());
+#endif
+}
+
+void continuous(unsigned seconds) {
+    const int pid = processId();
+    std::printf("ol start pid=%d seconds=%u\n", static_cast<int>(pid), seconds);
+    Scenario scenario({.continuous = true});
+    Peer alice(scenario.address);
+    join(alice, "alice");
+    Peer bob(scenario.address);
+    join(bob, "bob");
+    scenario.onlineBaseline(2, 0);
+    std::printf("ol ready\n");
+    const auto begin = Clock::now();
+    auto last = begin;
+    for (std::size_t window = 1; ; ++window) {
+        // Only this coordinator sleeps. Start the next window after the
+        // previous ledger is settled, with no attempt to catch up on stalls.
+        std::this_thread::sleep_until(last + 250ms);
+        std::printf("ol window=%zu\n", window);
+        const auto seq = std::to_string(window);
+        alice.exchange("PING a" + seq);
+        bob.exchange("PING b" + seq);
+        alice.exchange("a" + seq);
+        bob.exchange("b" + seq);
+        const auto cast = "CAST " + seq;
+        alice.write(wire(cast));
+        alice.expect(cast);
+        bob.expect(cast);
+        scenario.onlineBaseline(2, 0);
+        const auto now = Clock::now();
+        GW_CHECK(now - last <= 5s);
+        last = now;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - begin);
+        std::printf("ol completed=%zu elapsed_ms=%lld\n", window, static_cast<long long>(elapsed.count()));
+        GW_CHECK(std::fflush(stdout) == 0 && !std::ferror(stdout));
+        if (elapsed >= std::chrono::seconds(seconds)) {
+            scenario.drain({&alice, &bob}, 2, 5 * window, window);
+            std::printf("ol finished pid=%d windows=%zu\n", static_cast<int>(pid), window);
+            GW_CHECK(std::fflush(stdout) == 0 && !std::ferror(stdout));
+            return;
+        }
+    }
+}
+
+// A handler is already running when B arrives. Keep the old sockets
+// readable until the coordinator has verified the absence of extra bytes.
+static std::unique_ptr<Peer> replaceGuest(Scenario& scenario, Peer& alice, const std::string& seq,
+                         Id first, std::size_t commands, std::size_t round) {
+    Peer a(scenario.address);
+    join(a, "guest");
+    auto gate = scenario.armHandler();
+    a.write(wire("HOLD " + seq));
+    scenario.wait("A executing", [&](const auto&) { return gate->entered(); });
+    alice.write(wire("PING a" + seq));
+    scenario.wait("resident admitted", [&](const auto& s) {
+        return s.submitted == commands + 2 && s.queueDepth == 1;
+    });
+    auto replace = [&](Peer& peer, Id id) {
+        peer.write(wire("JOIN guest"));
+        scenario.wait("guest pending", [id](const auto& s) { return s.attempt == id; });
+        scenario.bind(id, true);
+        peer.expect("JOINED guest");
+    };
+    Peer b(scenario.address);
+    replace(b, first + 1);
+    auto c = std::make_unique<Peer>(scenario.address);
+    replace(*c, first + 2);
+    gate->release();
+    alice.expect("REPLY PING a" + seq);
+    a.finish(true);
+    b.finish(true);
+    scenario.wait("two old transports and one revoked output", [=](const auto& s) {
+        return s.disconnected == first - 1 && s.logicDrops == round &&
+               s.online == 3 && s.connections == 3 && s.baseConnections == 3;
+    });
+    scenario.replayOffline();
+    c->exchange("c" + seq);
+    // The caller continues on C's original socket, including the idle probe.
+    return c;
+}
+
+void churn(std::size_t rounds) {
+    const auto pid = processId();
+    std::printf("ol churn pid=%d rounds=%zu\n", pid, rounds);
+    Scenario scenario({.continuous = true, .churn = true});
+    Peer alice(scenario.address);
+    join(alice, "alice");
+    Peer bob(scenario.address);
+    join(bob, "bob");
+    scenario.onlineBaseline(2, 0);
+    std::printf("ol ready\n");
+    const auto begin = Clock::now();
+    auto last = begin;
+    auto elapsed = [&] {
+        const auto now = Clock::now();
+        GW_CHECK(now - last <= 5s);
+        last = now;
+        return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - begin).count());
+    };
+    std::size_t commands = 0;
+    for (std::size_t n = 1; n <= rounds; ++n) {
+        std::printf("ol round=%zu\n", n);
+        const auto seq = std::to_string(n);
+        const Id first = 4 * (n - 1) + 3;
+        auto c = replaceGuest(scenario, alice, seq, first, commands, n);
+        bob.exchange("PING b" + seq);
+        std::printf("ol pulse=0 elapsed_ms=%lld\n", elapsed());
+        if ((n - 1) % 25 == 0) {
+            // Only the guest goes quiet. The real deadline is swept on M
+            // before refreshing each resident, including the last heartbeat.
+            for (int i = 1; i <= 20; ++i) {
+                std::this_thread::sleep_for(250ms);
+                const auto suffix = seq + "." + std::to_string(i);
+                alice.exchange("PING a" + suffix);
+                bob.exchange("PING b" + suffix);
+                std::printf("ol pulse=%d elapsed_ms=%lld\n", i, elapsed());
+            }
+            commands += 40;
+            c->finish(true);
+        } else {
+            c->finishWrite();
+        }
+        scenario.wait("C retired", [=](const auto& s) {
+            return s.disconnected == first && s.online == 2 && s.connections == 2;
+        });
+        Peer d(scenario.address);
+        join(d, "guest");
+        d.exchange("d" + seq);
+        d.abortiveClose();
+        scenario.wait("fresh session reset", [=](const auto& s) {
+            return s.disconnected == first + 1 && s.online == 2 && s.connections == 2;
+        });
+        alice.exchange("a" + seq);
+        bob.exchange("b" + seq);
+        const auto cast = "CAST " + seq;
+        alice.write(wire(cast));
+        alice.expect(cast);
+        bob.expect(cast);
+        commands += 8;
+        scenario.onlineBaseline(2, 4 * n);
+        std::printf("ol retired=%zu rebounds=%zu elapsed_ms=%lld\n", 4 * n, 2 * n, elapsed());
+        GW_CHECK(std::fflush(stdout) == 0 && !std::ferror(stdout));
+    }
+    scenario.drain({&alice, &bob}, 2 + 4 * rounds, commands, rounds);
+    std::printf("ol finished pid=%d rounds=%zu\n", pid, rounds);
+    GW_CHECK(std::fflush(stdout) == 0 && !std::ferror(stdout));
 }
 
 void framing() {
@@ -226,6 +258,7 @@ void binding() {
         GW_CHECK(s.frameLimit == (i >= 1 ? 1U : 0U) && s.byteLimit == (i == 2 ? 1U : 0U));
         scenario.bind(attempt, false);
     }
+    scenario.onlineBaseline(0, 3);
     Peer healthy(scenario.address);
     const auto attempt = pending(healthy, "good");
     healthy.write(wire("next"));
@@ -259,6 +292,7 @@ void idle() {
     scenario.wait("one idle removal", [](const auto& s) {
         return s.online == 1 && s.disconnected == 1;
     });
+    scenario.onlineBaseline(1, 1);
     scenario.advance(2400ms);
     b.exchange("b4");
     scenario.drain({&b}, 2, 6);
@@ -305,6 +339,7 @@ void replacement(Stage stage) {
         }
         return s.logicDrops + s.managementDrops + s.ownerDrops == 1;
     });
+    if (stage == Stage::Dispatch) scenario.onlineBaseline(2, 1);
     next.exchange("new");
     bob.exchange("healthy");
     if (broadcast) {
@@ -326,7 +361,7 @@ void slowReader() {
     scenario.checkSlowReader(true);
     for (auto request : {"one", "two", "three"}) healthy.exchange(request);
     scenario.checkSlowReader(true);
-    expectBulk(slow);
+    slow.expectBlocks();
     scenario.wait("output drained", [](const auto& s) { return s.pendingScopes == 0; });
     scenario.checkSlowReader(false);
     slow.exchange("resumed");
@@ -453,22 +488,55 @@ int main(int argc, char** argv) {
         runScenario(argv[1]);
         return 0;
     }
+    GW_CHECK(argc >= 3);
+    const std::string_view argument(argv[2]);
+    unsigned count{};
+    const auto parsed = std::from_chars(argument.data(), argument.data() + argument.size(), count);
+    GW_CHECK(parsed.ec == std::errc{} && parsed.ptr == argument.data() + argument.size() && count > 0);
+    if (argc == 3 && std::string_view(argv[1]) == "--online") {
+        gateway::continuous(count);
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--churn") {
+        gateway::churn(count);
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--pressure") {
+        gateway::overload(count, gateway::processId());
+        return 0;
+    }
+#ifdef GATEWAY_PAGE_PROBE
+    if (argc == 3 && std::string_view(argv[1]) == "--probe-pages") {
+        gateway::soak(count, gateway::processId());
+        return 0;
+    }
+#elif !defined(GATEWAY_ALLOCATION_PROBE)
+    if (argc == 3 && std::string_view(argv[1]) == "--soak") {
+        gateway::soak(count, gateway::processId());
+        return 0;
+    }
+#endif
+#ifdef GATEWAY_ALLOCATION_PROBE
+    if (argc == 3 && (std::string_view(argv[1]) == "--probe-original" ||
+                      std::string_view(argv[1]) == "--probe-batched")) {
+        gateway::probe::select(std::string_view(argv[1]) == "--probe-original");
+#else
+    if (argc == 3 && std::string_view(argv[1]) == "--resources") {
+#endif
+        gateway::overload(count, gateway::processId(), true);
+        return 0;
+    }
     // The driver supplies the installed project's full CTest selection.
-    // Finish every cycle in this process, even after crossing the deadline.
     GW_CHECK(argc >= 4 && std::string_view(argv[1]) == "--mixed");
-    const std::string_view duration(argv[2]);
-    unsigned seconds{};
-    const auto parsed = std::from_chars(duration.data(), duration.data() + duration.size(), seconds);
-    GW_CHECK(parsed.ec == std::errc{} && parsed.ptr == duration.data() + duration.size() && seconds > 0);
     using namespace std::chrono;
     const auto started = steady_clock::now();
-    const auto count = static_cast<std::size_t>(argc - 3);
+    const auto scenarios = static_cast<std::size_t>(argc - 3);
     for (std::size_t round = 0; ; ++round) {
         std::printf("mixed cycle=%zu\n", round + 1);
-        for (std::size_t i = 0; i < count; ++i) runScenario(argv[3 + (i + round) % count]);
+        for (std::size_t i = 0; i < scenarios; ++i) runScenario(argv[3 + (i + round) % scenarios]);
         const auto elapsed = steady_clock::now() - started;
         std::printf("mixed completed=%zu elapsed_ms=%lld\n", round + 1,
                     static_cast<long long>(duration_cast<milliseconds>(elapsed).count()));
-        if (elapsed >= std::chrono::seconds(seconds)) break;
+        if (elapsed >= std::chrono::seconds(count)) break;
     }
 }

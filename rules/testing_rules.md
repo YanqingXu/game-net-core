@@ -1,5 +1,102 @@
 # testing_rules.md
 
+## OL5
+
+Use a single Release process for two warm-up and 100 measured waves.
+Each wave includes one loaded barrier and 18 two-second resident exchanges
+with full broadcast confirmation and resource reconciliation. Require
+at least 3,600 measured seconds on both clocks and 3,400 complete temporary
+lifetimes. Reject shortened runs, missing samples, restarts, duplicates,
+wrong generations and unresolved work. Preserve the 23 short scenarios.
+
+OL5.1 records the Windows join storage policy before launch. Require
+per-class occupancy and requested bytes to remain fixed at every quiet
+point from the second warm-up. Count the entire allocation in the process
+measurements. Keep the original growth limits, including exactly 64 KiB
+over three strictly increasing transitions. Reject page probes as formal
+builds. Exercise independent page and storage controls in
+`tests/ci/test_gateway_pages.py` and `tests/ci/test_gateway_soak.py`.
+
+During replay require both classes to release slots and matching bytes
+between load and quiet. Reconcile cumulative peaks separately from the
+largest live connection. Require the coordinator's actual receipt order
+and all temporary terminal events before reclamation. Preserve independent
+worker and logic log interleavings. For page diagnostics check the tick
+schedule and persistent thread identities across the online interval.
+
+## OL4.1
+
+Use a separate opt-in Windows diagnostic build for paired output allocation
+traces. Require actual send boundaries, complete matching releases, ordered
+process samples and the original lifecycle proof. Keep the previous drift,
+sampling, warm-up and absolute limits. Run independent uninstrumented
+Release confirmations and replay the original rejection cases. Publish
+the expiry cohort only after all eight login receipts, owner send records
+and corresponding pending output charges have settled. Check the 1 KiB
+Windows read storage peak on every isolation connection at close.
+
+## OL4
+
+Enforce the five-thread minimum for every periodic and checkpoint sample
+through the last quiet ticket. Allow workers to exit during the final drain.
+
+Register the same-build calibration and resource policy before starting
+the measured process. After two full warm-up cycles require at least three
+more identical OL3 cycles without restart. Sample each loaded and quiet
+phase as well as the periodic series. Require all five resource baselines,
+bounded observer storage, resident continuity, no sustained growth and
+one final drain. Reject missing, late, misattributed or contradictory data.
+
+## OL3
+
+Require all guest terminal and TCP close records and the two resident
+recovery replies and broadcast receipts before publishing reclamation.
+
+Per platform require at least two full cycles of the installed Release
+consumer in one process. Exercise slow reads with same-worker and other-worker
+replies, separate count and byte saturation, partial broadcast rollback and
+clustered real expiry. Check limits while occupied, explicit rejection
+reasons, resident wire order, successful reuse and resource settlement after
+each phase. Replay both positive and mutated evidence. One cycle is smoke.
+
+## OL2
+
+The reclamation record follows both final resident broadcast receipts,
+after delayed offline notifications and the last temporary disconnect.
+
+Run one installed Release process per platform for at least 250 complete
+rounds. Each round must prove four distinct temporary socket lifecycles,
+two successful replacements and one in-handler revocation. Check delayed
+B then A offline against live C, true idle expiry every 25 rounds starting
+with round one, peer EOF otherwise, and a separate abortive disconnect.
+Require resident progress and the OL0 quiet point before counting a round.
+Reject partial, duplicate, cross-process or shortened evidence. Exercise
+the checker against mutations of a separate two-round smoke trace.
+
+## OL1
+
+For OL1–OL4, reconcile each request within its window, round or phase.
+Admission and handler logs may interleave. Both must precede output for
+the same request. Exercise both interleavings and reject late prerequisites.
+
+Run the installed Release gateway in continuous mode on each platform for
+at least 600 seconds after both joins. Verify every complete window, the
+same four owners, two bindings, peer sequences, bounded observer, and one
+final drain. Check PID, binary identity and monotonic time independently.
+Fail on gaps over five seconds, truncated evidence or restart. A shorter
+smoke run does not satisfy the 600-second gate. Preserve GW's 23 tests.
+
+## OL0
+
+Keep the 23 installed GW cases. Before drain, prove online settlement in
+binding (zero survivors), idle (one) and dispatch (two), then require a new
+successful exchange. Validate each survivor's original binding and the
+unique stop, final budget and cleanup records. Reject contradictory or
+missing evidence even if a successful summary follows. Nonzero output at
+stop admission can be legal. Check zero at final cleanup independently.
+See the [online matrix](../docs/development/ol0-online-lifecycle.md) for
+the separate single-instance gate. Do not pool restarted runs.
+
 ## GW5
 
 Use one candidate for the Windows IOCP and Linux epoll Debug and Release

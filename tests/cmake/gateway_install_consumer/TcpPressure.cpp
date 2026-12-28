@@ -3,6 +3,8 @@
 
 #include "Gateway.h"
 
+#include <functional>
+
 namespace gateway {
 namespace {
 
@@ -13,6 +15,12 @@ constexpr std::size_t connectionLimit = frame + 4096;
 constexpr std::size_t loopLimit = connectionLimit + 4096;
 constexpr std::size_t serverLimit = 2 * loopLimit;
 constexpr std::size_t globalLimit = 2 * serverLimit;
+#ifdef _WIN32
+// The largest inbound burst is two framed 32-byte commands. The 4 MiB
+// slow-reader frame is outbound only. Keep the existing GW cases intact.
+constexpr std::size_t isolationInput = 1024;
+static_assert(isolationInput >= 2 * (32 + sizeof(std::uint32_t)));
+#endif
 
 void checkScope(const net::TcpOutputMemoryBudgetSnapshot& scope, std::size_t limit) {
     GW_CHECK(scope.pendingBytes <= limit && scope.peakPendingBytes <= limit);
@@ -23,8 +31,12 @@ void checkScope(const net::TcpOutputMemoryBudgetSnapshot& scope, std::size_t lim
 
 void Gateway::configurePressure() {
     management_.assertInLoopThread();
-    server_.setConnectionBackpressureOptions({
-        .lowWaterMarkBytes = low, .highWaterMarkBytes = high, .hardLimitBytes = connectionLimit});
+    net::TcpConnectionBackpressureOptions pressure{
+        .lowWaterMarkBytes = low, .highWaterMarkBytes = high, .hardLimitBytes = connectionLimit};
+#ifdef _WIN32
+    if (options_.sustainedOutput()) pressure.maxInputBufferBytes = isolationInput;
+#endif
+    server_.setConnectionBackpressureOptions(pressure);
     server_.setOutputMemoryOptions({
         .loop = {loopLimit, low},
         .server = {serverLimit, low},
@@ -36,12 +48,20 @@ void Gateway::configurePressure() {
         std::printf("high-water buffered=%zu threshold=%zu pending=%zu paused=%d\n", buffered, high,
                     connection->pendingOutputBytes(), connection->readingPausedByBackpressure());
         GW_CHECK(connection->readingPausedByBackpressure());
-        GW_CHECK(highWater_.fetch_add(1) == 0);
+        const auto previous = highWater_.fetch_add(1);
+        GW_CHECK(options_.sustainedOutput() || previous == 0);
     }, high);
 }
 
 void Gateway::checkDrainedConnection(const net::TcpConnectionPtr& conn, Id id) const {
     conn->getLoop()->assertInLoopThread();
+#ifdef _WIN32
+    if (options_.sustainedOutput()) {
+        const auto storage = conn->memoryRetentionSnapshot();
+        GW_CHECK(storage.peakTransportReadStorageBytes == isolationInput);
+        GW_CHECK(storage.transportReadStorageBytes == 0);
+    }
+#endif
     const auto scope = conn->outputMemorySnapshot();
     checkScope(scope, connectionLimit);
     GW_CHECK(scope.pendingBytes == 0 && scope.peakPendingBytes != 0);
@@ -52,7 +72,7 @@ void Gateway::checkDrainedConnection(const net::TcpConnectionPtr& conn, Id id) c
 void Gateway::checkOutputBudgets(bool paused) const {
     management_.assertInLoopThread();
     const auto stats = server_.outputMemoryStats();
-    GW_CHECK(highWater_ == 1 && stats.global && stats.loops.size() == 2);
+    GW_CHECK((options_.sustainedOutput() ? highWater_ > 0 : highWater_ == 1) && stats.global && stats.loops.size() == 2);
     checkScope(stats.server, serverLimit);
     checkScope(*stats.global, globalLimit);
     // Snapshots are independent. Do not assume an atomic, exact sum across
@@ -80,10 +100,18 @@ std::future<void> Gateway::checkSlowReader(bool paused) const {
     management_.assertInLoopThread();
     checkOutputBudgets(paused);
     const auto slow = sessions_.findByPlayer("slow");
-    const auto healthy = sessions_.findByPlayer(options_.rebindUnderPressure() ? "alice" : "healthy");
-    GW_CHECK(slow && healthy);
+    GW_CHECK(slow);
     const auto id = slow->transportId().value;
-    GW_CHECK(owners_.at(id) != owners_.at(healthy->transportId().value));
+    if (options_.sustainedOutput()) {
+        const auto worker = owners_.at(id);
+        const auto same = worker == owners_.at(1) ? 1U : 2U;
+        GW_CHECK(worker == owners_.at(same) && worker != owners_.at(3 - same));
+        std::printf("ol3 slow=%llu owner=%zu same=%u other=%u\n",
+                    static_cast<unsigned long long>(id), std::hash<std::thread::id>{}(worker), same, 3 - same);
+    } else {
+        const auto healthy = sessions_.findByPlayer(options_.rebindUnderPressure() ? "alice" : "healthy");
+        GW_CHECK(healthy && owners_.at(id) != owners_.at(healthy->transportId().value));
+    }
     const auto& client = clients_.at(id);
     // Hand a value-only completion back to the coordinator. M never blocks
     // on the network owner and the task cannot retain the connection.

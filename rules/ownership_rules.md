@@ -709,6 +709,46 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
 - MetricsSnapshot owns value copies and may outlive the exporter
 
 ## 11.1 Session, Pipeline, And Broadcast
+- OL5 retains eight resident bindings and at most 34 temporary transport
+  witnesses per wave. At most 32 temporary connections may coexist.
+  Require both indexes and all temporary weak witnesses to expire before
+  pruning. Keep only one eight-target broadcast in progress. M may own
+  one immutable encoded 4 MiB reference response for the lifetime of
+  this fixture. N borrows the bytes only on the posted send path. Retire
+  them after both workers exit, before releasing the gateway.
+- OL5.1 Windows join storage belongs to the standalone application.
+  Allocate both slabs after resident admission. A slot remains in use
+  until the object's actual deallocation, even after admissions close.
+  Destroy backing storage only after draining and joining all loops and
+  verifying zero live slots and requested bytes.
+- OL4.1 diagnostic builds may keep fixed-size numeric page spans for the
+  current bulk transfer only. Clear live identities at deallocation. Never
+  dereference a retired range, export addresses or extend payload ownership.
+- OL4 keeps fixed-size high-water counters on management. Copy only values
+  into sample records. Neither the process sampler nor an earlier window
+  may keep sockets, session views, gates, broadcasts or weak histories alive.
+  The supervisor closes its own query handle on every exit path.
+- OL3 retains at most nine temporary transport witnesses per phase. Release
+  them after actual disconnect, both index removals and weak expiry. Hold
+  at most one seed and one two-target broadcast progress record. Account
+  for the rollback without returning the still-active seed reservation.
+  Release both only after target metrics, progress and receipts reconcile.
+- OL2 retains at most four temporary transport witnesses and two immutable
+  delayed bindings per round. Actual disconnect releases client ownership
+  immediately. Replay only original ids, verify both indexes and weak
+  expiry, then erase all temporary identities before the next round.
+  A new login after expiry or offline creates a fresh session.
+- OL1 admits exactly two resident transports. Keep their identity and
+  cumulative counters, no historical batch vectors, and at most one
+  unsettled broadcast progress object. Verify both owner receipts, peer
+  streams and zero reservations before releasing that object. Stream raw
+  events to the supervisor. An unexpected third connection fails the run.
+- An online checkpoint preserves current bindings, their connections and
+  owner loops. Retire old transports by id, including timer captures and
+  queued targets. Check weak expiry without retaining a strong probe.
+  Idle owner budget identities and cumulative counts may remain. Only live
+  tasks/bytes must clear. A continuous observer must evict settled history
+  after reconciliation and report overflow instead of silently dropping it.
 - SessionManager exclusively constructs and mutates PlayerSession
 - Shared const PlayerSession views are owner-loop observations only;
   SessionBinding, SessionSnapshot and BroadcastTarget are the cross-loop value

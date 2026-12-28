@@ -84,6 +84,43 @@ EVENT = re.compile(r"([\w-]+) thread=\d+ session=(\d+) transport=(\d+) generatio
                    r"request=(\d+) bytes=(\d+)")
 
 
+def verify_online(name: str, lines: list[str], residents: list[tuple[int, int, int]]) -> None:
+    # Resident transport IDs, retirements, successful bindings, completed
+    # commands, casts and cancelled timers before the next probe.
+    checkpoints = {
+        "binding": ([], 3, 0, 0, 0, 3),
+        "idle": ([2], 1, 2, 5, 0, 0),
+        "dispatch": ([2, 3], 1, 3, 1, 1, 1),
+    }
+    online = [s for s in lines if s.startswith("online ")]
+    if name not in checkpoints:
+        require(not online and not residents, f"{name}: unexpected online checkpoint")
+        return
+    live, retired, bound, commands, casts, cancelled = checkpoints[name]
+    require(residents == [(peer, 0, 0) for peer in live], f"{name}: wrong resident binding")
+    require(online == [
+        f"online live={len(live)} retired={retired} commands={commands} broadcasts={casts} "
+        f"cancelled={cancelled} pending=0 bytes=0 timers=0"
+    ], f"{name}: incorrect online settlement")
+    index = lines.index(online[0])
+    before, after = lines[:index], lines[index + 1:]
+    if name == "idle":
+        require("session clock=2200ms expired=1 online=1" in before and
+                "session clock=2400ms expired=0 online=1" in after,
+                "idle: misplaced online expiry checkpoint")
+    if name == "dispatch":
+        for event in ("late-offline-ignored thread=", "OfflineSession thread="):
+            require(any(s.startswith(event) for s in before), f"dispatch: missing {event} terminal before reuse")
+    probe = {"binding": "JOINED alice peer=4", "idle": "REPLY b4 peer=2", "dispatch": "REPLY new peer=3"}[name]
+    require(sum(s.startswith("output thread=") for s in before) == commands and
+            sum(s.startswith("resident thread=") for s in before) == len(live) and
+            sum(s.startswith("bound thread=") for s in before) == bound and
+            not any(s.startswith("stop admitted") for s in before) and
+            any(s.startswith(f"peer received {probe} ") for s in after) and
+            any(s.startswith("admitted thread=") and f" request={commands + 1} " in s for s in after),
+            f"{name}: missing post-settlement probe")
+
+
 def verify_pipeline(name: str, lines: list[str]) -> None:
     bindings = {}
     events = defaultdict(list)
@@ -102,6 +139,7 @@ def verify_pipeline(name: str, lines: list[str]) -> None:
 
     peers = streams(name)
     require(set(bindings) == {i for i, p in enumerate(peers, 1) if p}, f"{name}: missing binding")
+    verify_online(name, lines, events["resident"])
     replaced = name in REPLACEMENTS
     if replaced:
         require(bindings[1][0] == bindings[3][0] and bindings[1][1] < bindings[3][1],
@@ -162,12 +200,29 @@ def verify_pipeline(name: str, lines: list[str]) -> None:
                 f"{name}: incorrect {key} terminal")
     live = {"drain-empty": 0, "idle": 1, "binding": 1, "queue-tcp": 1}.get(name, 2)
     backlog = int(name in {"rebind-stop", "drain-output"})
+    stops = [s for s in lines if s.startswith("stop admitted")]
+    stop = re.fullmatch(rf"stop admitted live={live} outstanding=(\d+) revokedReply={int(name == 'rebind-stop')}",
+                        stops[0]) if len(stops) == 1 else None
+    require(stop is not None, f"{name}: missing or incorrect stop admission")
+    # A receipt can precede IOCP completion. Only idle drains require zero
+    # at admission. Pressure cases must still hold the high-water backlog.
+    outstanding = int(stop[1])
+    require((bool(admitted) or outstanding == 0) and (not backlog or outstanding >= 65536),
+            f"{name}: incorrect stop backlog")
     require([s for s in lines if s.startswith("drain observers=")] == [
         f"drain observers=3 initial={live} forced=0 backlog={backlog} workerExits=2"
     ], f"{name}: wrong drain terminal")
-    require(sum(s.endswith(" Drained remaining=0") for s in lines) == 1, f"{name}: missing cleanup")
-    require(sum(s.startswith("budget final ") and s.endswith(" tasks=0 bytes=0") for s in lines) == 1,
-            f"{name}: unsettled budget")
+    budget = f"budget final owners={2 if cast_requests else 0} tasks=0 bytes=0"
+    require([s for s in lines if s.startswith("budget final")] == [budget], f"{name}: unsettled budget")
+    cancelled, obsolete = (4, 3) if name == "binding" else (int(replaced), 0)
+    cleanup = (f"owners=4 peers={len(peers)} bound={len(bindings)} commands={len(admitted)} "
+               f"unicasts={len(events['send-accepted'])} broadcasts={len(cast_requests)} "
+               f"cancelled={cancelled} stale={obsolete} Drained remaining=0")
+    require([s for s in lines if s.startswith("owners=") or "Drained remaining=" in s] == [cleanup],
+            f"{name}: inconsistent cleanup")
+    require(lines.index(stops[0]) < lines.index(budget) < lines.index(cleanup) < len(lines) - 2 and
+            lines[-2].startswith("drain observers="),
+            f"{name}: out-of-order cleanup")
 
 
 def verify_case(name: str, text: str) -> None:
@@ -207,12 +262,19 @@ def verify_case(name: str, text: str) -> None:
         verify_pipeline(name, lines)
 
 
+DISPATCH_CONTROLS = (
+    ("peer received CAST new peer=3 ", "receipt"),
+    ("rebound thread=", "binding"),
+    ("OfflineSession thread=", "terminal"),
+    ("online live=", "online"),
+)
+
+
 def check_mutations(trace: str) -> None:
     """Exercise the real dispatch trace including two legal CAST new receipts."""
     verify_case("dispatch", trace)
     lines = trace.splitlines()
-    for prefix, error in (("peer received CAST new peer=3 ", "receipt"),
-                          ("rebound thread=", "binding"), ("OfflineSession thread=", "terminal")):
+    for prefix, error in DISPATCH_CONTROLS:
         matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
         require(len(matches) == 1, f"missing control input for {error}")
         i = matches[0]
@@ -293,7 +355,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.junit:
         verify_report(args.junit)
-        print(f"verified {len(SCENARIOS)} gateway scenarios and 3 negative controls")
+        print(f"verified {len(SCENARIOS)} gateway scenarios and {len(DISPATCH_CONTROLS)} negative controls")
     else:
         with args.mixed_log.open(encoding="utf-8") as log:
             cycles, elapsed = verify_mixed(log, args.minimum_seconds)

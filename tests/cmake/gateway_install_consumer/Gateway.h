@@ -65,9 +65,22 @@ void pendingStop();
 void interruptedStop();
 
 enum class Stage { None, Queued, Handler, Management, Owner, Plan, Dispatch };
-enum class Pressure { None, SlowReader, LogicQueue };
+enum class Pressure { None, SlowReader, LogicQueue, Isolation };
 inline constexpr std::size_t blockBytes = 16 * 1024;
 inline constexpr std::size_t bulkBytes = 256 * blockBytes;
+inline constexpr std::size_t batchBytes = 64 * blockBytes;
+static_assert(bulkBytes / batchBytes == 4 && bulkBytes % batchBytes == 0);
+
+#ifdef GATEWAY_ALLOCATION_PROBE
+namespace probe {
+void select(bool original);
+std::size_t segment();
+void beginBulk();
+void enterSend();
+void leaveSend();
+void sample(std::size_t ticket);
+}
+#endif
 
 // One test-only worker pause per gate. No gateway lock is held. The
 // external coordinator owns the gate and outlives both worker groups.
@@ -88,11 +101,25 @@ private:
     std::future<void> resumed_{release_.get_future()};
 };
 
+struct QueueGates {
+    TestGate handling, posted;
+};
+
 struct Options {
     bool holdBinding{};
     std::size_t burstBytes{};
     Stage stage{Stage::None};
     Pressure pressure{Pressure::None};
+    bool continuous{};
+    bool churn{};
+    bool resources{};
+    bool soak{};
+
+    bool sustainedOutput() const { return isolation() || soak; }
+    std::size_t targets() const { return soak ? 8U : 2U; }
+
+    bool isolation() const { return pressure == Pressure::Isolation; }
+    bool bulkOutput() const { return pressure == Pressure::SlowReader || sustainedOutput(); }
 
     bool rebindUnderPressure() const {
         return stage == Stage::Management && pressure == Pressure::SlowReader;
@@ -102,7 +129,7 @@ struct Options {
 // Value evidence returned to the external coordinator. No session or loop
 // object is exposed through this snapshot.
 struct Observations {
-    std::size_t connections{}, baseConnections{}, online{}, buffered{}, submitted{}, outputs{};
+    std::size_t connections{}, baseConnections{}, online{}, buffered{}, submitted{}, outputs{}, unicasts{};
     std::size_t pendingFrames{}, pendingBytes{}, frameLimit{}, byteLimit{};
     std::size_t cancelled{}, stale{}, bound{}, disconnected{};
     std::size_t lateDisconnects{}, logicDrops{}, managementDrops{}, ownerDrops{};
@@ -122,7 +149,18 @@ public:
     void startLogic();
     net::InetAddress start();
     Observations observe() const;
+    bool onlineSettled(std::size_t live, std::size_t retired);
     bool finishBinding(Id id);
+    std::shared_ptr<TestGate> armHandler();
+    std::shared_ptr<QueueGates> armQueue();
+    void checkFull(std::size_t depth, std::size_t bytes, std::size_t rejects) const;
+    std::shared_ptr<TestGate> pauseFirstOwner();
+    void reserveFirstOwner();
+    bool checkPartial(bool released);
+    void beginExpiry();
+    void expirePair(std::size_t remaining);
+    std::string resourceSnapshot(bool quiet);
+    void replayOffline();
     void resumeManagement();
     std::future<void> checkSlowReader(bool paused) const;
     void advance(std::chrono::milliseconds offset, std::size_t expected);
@@ -143,6 +181,7 @@ private:
         session::SessionBinding binding;
         std::vector<std::string> pending;
         std::size_t bytes{};
+        std::size_t buffered{};
         net::TimerId timer;
     };
     struct Stream;
@@ -151,7 +190,7 @@ private:
     void checkOutputBudgets(bool paused) const;
     void connectionChanged(const net::TcpConnectionPtr& connection);
     void decode(const std::shared_ptr<Stream>& stream, std::string_view bytes);
-    void disconnect(Id id);
+    void disconnect(Id id, std::optional<net::TcpConnectionCloseInfo> info);
     void retireBinding(Id id, const session::SessionBinding& binding);
     void receive(Id id, std::string frame);
     void clearPending(Client& client);
@@ -165,6 +204,17 @@ private:
     void checkBudgetEmpty(bool accepting, std::size_t owners) const;
     void checkReplacement() const;
     void checkBroadcastMetric(const broadcast::BroadcastMetric& metric);
+    bool settleWindow();
+    static void record(const char* stage, const session::SessionBinding& binding, Id request,
+                       std::size_t bytes, std::thread::id thread = std::this_thread::get_id());
+    void guestBound(const Client& client, const session::SessionBinding& prior);
+    void guestClosed(Id id, const Client& client, net::TcpConnectionCloseInfo info);
+    void sweepGuest();
+    bool pruneGuests(std::size_t retired);
+    bool pruneWave(std::size_t retired);
+    bool prunePressure(std::size_t retired);
+    void trackResources();
+    void checkPressureClose(Id id, const Client& client, net::TcpConnectionCloseInfo info);
 
     net::EventLoop& management_;
     net::EventLoop& logicOwner_;
@@ -175,6 +225,10 @@ private:
     std::unique_ptr<game::LogicLoop> logic_;
     std::thread::id logicThread_;
     std::size_t handled_{};  // L only
+    std::shared_ptr<TestGate> handlerGate_;  // L only, one per executing A
+    std::size_t revokedHandlers_{};  // L only
+    std::shared_ptr<QueueGates> queueGates_;  // L only
+    Id lastHandler_{};  // L only
     std::atomic<Id> nextId_{1};
     std::atomic<bool> running_{false};
     std::atomic<std::size_t> sent_{0};
@@ -193,6 +247,8 @@ private:
     broadcast::BroadcastDispatcher dispatcher_;
     std::vector<std::shared_ptr<broadcast::DispatchProgress>> progress_;
     gamenet::protocol::PacketFramer encoder_;
+    // OL5 only. Published before startup and released after both N exits.
+    std::string soakFrame_;
     Observations seen_;
     std::map<Id, Client> clients_;
     std::map<Id, std::thread::id> owners_;
@@ -201,6 +257,19 @@ private:
     std::vector<std::weak_ptr<transport::TransportEndpoint>> endpoints_;
     std::vector<std::weak_ptr<int>> timers_;
     std::vector<std::string> players_;
+    // OL2 lifetime totals and current round only, all owned by M.
+    std::size_t retired_{}, rebounds_{}, expiredGuests_{}, resetGuests_{};
+    std::map<Id, session::SessionBinding> late_;
+    std::vector<std::weak_ptr<const session::PlayerSession>> guestSessions_;
+    // OL3 management-owned probes. The seed holds one owner reservation
+    // across a separate two-target dispatch.
+    Id lastOutput_{};
+    std::size_t expiring_{}, byteRejects_{};
+    std::shared_ptr<broadcast::DispatchProgress> seed_;
+    struct PhasePeaks {
+        std::size_t connections{}, sessions{}, work{}, framing{};
+        std::size_t transports{}, guests{}, progress{}, weak{};
+    } peaks_;
     net::TcpServer server_;
 };
 

@@ -12,7 +12,48 @@ from pathlib import Path
 import subprocess
 import time
 
+from verify_gateway_online import file_digest, verify_online_run
 from verify_gateway_traces import SCENARIOS, require, verify_mixed, verify_report
+
+
+def run_live(binary: Path, evidence: Path, count: int, mode: str) -> dict:
+    option = "--" + mode
+    trace = evidence / (mode + ".log")
+    errors = evidence / "diagnostics.log"
+    timeout = 45 + {"online": count, "churn": count + 10 * ((count + 24) // 25),
+                    "pressure": 30 * count}[mode]
+    with trace.open("xb") as log, errors.open("xb") as err:
+        started = time.monotonic()
+        with subprocess.Popen([str(binary), option, str(count)], cwd=binary.parent,
+                              stdout=log, stderr=err if mode == "churn" else subprocess.STDOUT) as child:
+            try:
+                status = child.wait(timeout=timeout)
+            except BaseException:
+                child.kill()
+                raise
+            wall = time.monotonic() - started
+            require(status == 0, f"online process {child.pid} exited with {status}")
+    if mode == "pressure":
+        from verify_gateway_pressure import verify_pressure_run
+        with trace.open(encoding="utf-8") as log:
+            result = verify_pressure_run(log, count, child.pid)
+        require(result["elapsed_ms"] <= wall * 1000 + 1, "pressure duration exceeds observed lifetime")
+        return dict(result, process_seconds=wall, log_sha256=file_digest(trace))
+    if mode == "churn":
+        from verify_gateway_churn import verify_churn_run
+        with trace.open(encoding="utf-8") as log, errors.open("rb") as diagnostics:
+            result = verify_churn_run(log, diagnostics, count, child.pid)
+        require(result["elapsed_ms"] <= wall * 1000 + 1, "churn duration exceeds observed lifetime")
+        return dict(result, process_seconds=wall, log_sha256=file_digest(trace),
+                    diagnostics_sha256=file_digest(errors))
+    seconds = count
+    require(wall >= seconds, "online process exited before deadline")
+    with trace.open(encoding="utf-8") as log:
+        windows, elapsed = verify_online_run(log, seconds, child.pid)
+    require(elapsed <= wall * 1000 + 1, "child duration exceeds observed lifetime")
+    return {"mode": "OL1" if seconds >= 600 else "smoke", "seconds": seconds,
+            "pid": child.pid, "process_seconds": wall, "windows": windows,
+            "elapsed_ms": elapsed, "log_sha256": file_digest(trace)}
 
 
 def run(args: argparse.Namespace) -> None:
@@ -41,7 +82,14 @@ def run(args: argparse.Namespace) -> None:
     begin = time.monotonic()
     summary = {"binary_sha256": digest, "scenarios": names, "started_unix": time.time()}
     (evidence / "start.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    if args.rounds:
+    if args.resource_windows:
+        from run_gateway_resources import run_resources
+        summary.update(run_resources(binary, evidence, args.resource_windows, digest))
+    elif args.online_seconds or args.churn_rounds or args.pressure_rounds:
+        mode = "pressure" if args.pressure_rounds else "churn" if args.churn_rounds else "online"
+        summary.update(run_live(binary, evidence, args.pressure_rounds or args.churn_rounds or args.online_seconds,
+                                mode))
+    elif args.rounds:
         for number in range(1, args.rounds + 1):
             report = evidence / f"round-{number:03}.xml"
             with report.with_suffix(".log").open("wb") as log:
@@ -75,8 +123,15 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--rounds", type=int, help="complete isolated CTest rounds (GW5 uses 50)")
     mode.add_argument("--seconds", type=int, help="minimum single-process duration (GW5 uses 1800)")
+    mode.add_argument("--online-seconds", type=int, help="one live gateway, OL1 requires at least 600")
+    mode.add_argument("--churn-rounds", type=int, help="four temporary peers per round, OL2 requires at least 250")
+    mode.add_argument("--pressure-rounds", type=int, help="five pressure phases per round, OL3 requires at least two")
+    mode.add_argument("--resource-windows", type=int, help="OL4 measured windows after calibration and two warm-ups")
     args = parser.parse_args()
-    if (args.rounds if args.rounds is not None else args.seconds) <= 0:
+    if args.resource_windows is not None and not 3 <= args.resource_windows <= 99_999_997:
+        parser.error("OL4 needs at least three windows and eight-digit round numbers")
+    if any(value is not None and value <= 0 for value in
+           (args.rounds, args.seconds, args.online_seconds, args.churn_rounds, args.pressure_rounds)):
         parser.error("supply a positive round count or duration")
     run(args)
 
