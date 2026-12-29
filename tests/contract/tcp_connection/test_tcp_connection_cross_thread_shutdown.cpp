@@ -277,7 +277,8 @@ void verifyQueuedSendBeforeHalfClose(
     });
     if (saturate) loop.queueInLoop(keepQueueSaturated);
 
-    loop.runEvery(1ms, [&] {
+    TimerId peerReader;
+    peerReader = loop.runEvery(1ms, [&] {
         char buffer[32 * 1024];
         for (;;) {
             const auto count = sockets::read(pair.peerFd, buffer, sizeof(buffer));
@@ -286,6 +287,10 @@ void verifyQueuedSendBeforeHalfClose(
                 continue;
             }
             if (count == 0) {
+                // EOF stays readable. IOCP can finish forceClose and call quit
+                // before expired timers run in the same loop iteration.
+                GAMENET_TEST_ASSERT(!peerSawEof);
+                GAMENET_TEST_ASSERT(loop.tryCancel(peerReader) == PostResult::Accepted);
                 peerSawEof = true;
                 GAMENET_TEST_ASSERT(receivedPayload == acceptedPayload);
                 GAMENET_TEST_ASSERT(connection->pendingOutputBytes() == 0);
@@ -314,6 +319,7 @@ void verifyQueuedSendBeforeHalfClose(
     GAMENET_TEST_ASSERT(disconnectedCallbacks == 1);
     GAMENET_TEST_ASSERT(closeCallbacks == 1);
     GAMENET_TEST_ASSERT(connection->disconnected());
+    GAMENET_TEST_ASSERT(connection->tryShutdown() == PostResult::Shutdown);
     GAMENET_TEST_ASSERT(connection->pendingOutputBytes() == 0);
     GAMENET_TEST_ASSERT(connection->outputMemorySnapshot().pendingBytes == 0);
     if (saturate) {
