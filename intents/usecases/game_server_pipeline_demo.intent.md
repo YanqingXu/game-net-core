@@ -280,6 +280,123 @@ inbound isolation workload, bound the Windows receive allocation to one
 KiB per connection using the existing input limit. Verify the actual
 transport peak on the connection owner. Keep all output budgets unchanged.
 
+## Client recovery verification (CR0)
+
+The [recovery matrix](../../docs/development/cr0-client-recovery.md) keeps
+GW and OL in the same independent installed consumer. CR0 verifies transport
+contracts and replays the existing gateway cases. On management, inject a
+late heartbeat for the replaced transport at a distinguishable time. Check
+its rejection and the survivor's unchanged activity across old offline work.
+Starting in CR1, use a real
+TcpClient on a distinct owner. Allocate a fresh epoch and decoder per
+connection. Allow business traffic only after that connection's binding
+acknowledgement. Match each client receipt to its original request and the
+management-side binding, including the gateway instance. Settle disconnect,
+timeout, revocation and stop exactly once. Never replay an ambiguous request
+implicitly. Neither Core nor the wire acquires application recovery policy.
+
+## CR1 installed TcpClient round trip
+
+Use the [CR1 contract](../../docs/development/cr1-tcp-client-gateway.md).
+Run the same installed consumer in a dedicated process with one additional
+client loop. Two TcpClients must reach different server workers, acknowledge
+their own JOIN, then each receive an echoed heartbeat, an individually
+numbered reply and the same two-target broadcast. Keep a single bounded
+expectation per transport. Reconcile actual frame bytes with both the local
+connection epoch and the management binding. No implicit ordering between
+workers. A receipt alone cannot establish completion of a write or broadcast.
+
+After the final online checkpoint, both clients initiate graceful disconnect.
+Observe both ends close, retire the client objects on their own loop, verify
+zero online before stop, then drain the empty active set. Keep the original
+23 GW cases and OL modes intact. CR1 never retries or replaces a connection.
+The [standalone consumer driver](../../tools/run_gateway_consumer.py) runs
+the client scenario and its replay controls in the installed-package jobs.
+The [CR1 test map](../../docs/development/cr1-tcp-client-gateway.md#验证入口)
+lists these independent checks separately from the demo's CTest cases.
+
+## CR2 interrupted client recovery
+
+Follow the [CR2 contract](../../docs/development/cr2-client-recovery.md).
+Keep the same gateway and one direct healthy TcpClient online. Relay the
+other real client's bytes over a controllable loopback hop. Interrupt an
+actual reply after its length prefix has started. Retire each old request
+once, never replay it and require a fresh JOIN and numbered receipt on each
+replacement. Demonstrate a failed automatic attempt before restoring the
+listener. With retry disabled require an explicit request after terminal
+failure. Stop both in backoff and during a pending replacement. Check for
+resurrection with a live listener, client owner barriers and healthy traffic.
+Keep fault injection, evidence and recovery policy inside the consumer.
+
+## CR3 session replacement and late delivery
+
+The [CR3 contract](../../docs/development/cr3-session-isolation.md) drives
+real installed TcpClients through two consecutive takeovers, same-endpoint
+authentication and login after offline. Use one gateway. Keep a different
+player online. Revoke the old consumer's recovery authority before transfer.
+The same endpoint can remain live after its binding changes. Check the
+original generation when consuming delayed work, including heartbeat,
+offline, decoded replies and timeouts. Reused sequences must still select
+the right original request. Require actual old work, explicit settlement
+at each boundary and successful new traffic. No installed protocol change.
+
+## CR4 coordinated reconnect and resident isolation
+
+Use the [CR4 contract](../../docs/development/cr4-reconnect-isolation.md)
+in the same installed gateway. Reconnect previously retired TcpClients in
+one explicit grant on C. Keep one original resident on each worker through
+two pressure cycles. Hold a separate real client at high water while six
+logins are pending, the queue fills by count and bytes, and two successive
+takeovers occur. Use a bounded loopback relay for the slow client's
+receive window. Both residents must receive admitted work before relief.
+Reject excess work once, require a fresh login for the next request and
+prove recovery before repeating. No library retry or scheduling policy change.
+
+## CR5 gateway restart and concurrent exit
+
+Follow the [CR5 contract](../../docs/development/cr5-gateway-restart.md).
+Retire the entire original gateway before rebinding the same address.
+Exercise outstanding login, reply, connect and retry with repeated external
+stop and owner quit. Reuse the original clients only on fresh application
+authority. Even identical player, binding numbers, request and bytes must
+not let a previous instance mutate the new session or spend its reply.
+Account separately for server drain, client close, revoked application
+work and loop retirement. Keep policy in the installed consumer.
+
+## CR6 continuous mixed acceptance
+
+Apply the [CR6 contract](../../docs/development/cr6-client-endurance.md)
+to one installed Release process per backend. Keep an independent gateway
+and its two original TcpClients online during all five recovery scenarios,
+including the scheduled same-address restart. Prove repeated progress on
+both original bindings, complete terminal accounting and bounded retention
+at matching checkpoints. Require a full measured hour on two clocks and
+50 separate short rounds. Reject corrupted evidence even with fresh hashes.
+
+## CR6.1 resource attribution
+
+Preserve the failed CR6 evidence. Compare the same checkpoints with
+independent diagnostics for private pages, thread lifetimes, heap mappings
+and actual allocations returned. Any reuse belongs to the installed
+application. Count its full cost, keep real byte comparisons, and retain
+the [original workload and gates](../../docs/development/cr61-resource-attribution.md).
+
+## CR6.2 Windows thread origin and independent stability run
+
+Separate temporary application owners from other process threads. Compare
+lifetimes with calibrated start routines, independently of the thread count,
+and relate private bytes to page transitions at matching checkpoints.
+Retain unknowns. Preserve the original [qualification and diagnostic boundaries](../../docs/development/cr62-windows-origins.md).
+
+## CR6.3 Linux mixed TSan RSS
+
+Distinguish the installed consumer's resident stage mappings from TSan
+shadow and other process RSS during both CR4 waves. Compare the same
+work before and after removing redundant expectations. Keep actual relay
+bytes, incremental wire checks and full decoded-frame verification.
+Apply the [unchanged recovery gates](../../docs/development/cr63-tsan-rss.md)
+to new independent builds. Never discount instrumentation or discard a peak.
+
 ## Verification
 
 - `tests/integration/game_pipeline/test_game_server_pipeline.cpp` verifies real

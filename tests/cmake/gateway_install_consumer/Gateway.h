@@ -36,6 +36,11 @@
 } } while (false)
 
 namespace gateway {
+#ifdef GATEWAY_RECOVERY_STORAGE
+namespace recovery_storage {
+void markResident();
+}
+#endif
 namespace net = gamenet::net;
 namespace game = gamenet::game_logic;
 namespace session = gamenet::game_session;
@@ -114,8 +119,23 @@ struct Options {
     bool churn{};
     bool resources{};
     bool soak{};
+    bool tcpClients{};
+    bool recovery{};
+    bool sessions{};
+    bool burst{};
+    unsigned instance{};
+    std::uint16_t port{};
+    bool endurance{};
 
-    bool sustainedOutput() const { return isolation() || soak; }
+    const char* clientStage() const {
+        if (endurance) return "cr6";
+        return instance ? "cr5" : burst ? "cr4" : sessions ? "cr3" : recovery ? "cr2" : "cr1";
+    }
+    bool holdReply(Id request) const {
+        return (stage == Stage::Owner && request == 1) || (sessions && request == 8);
+    }
+
+    bool sustainedOutput() const { return isolation() || soak || burst; }
     std::size_t targets() const { return soak ? 8U : 2U; }
 
     bool isolation() const { return pressure == Pressure::Isolation; }
@@ -124,6 +144,13 @@ struct Options {
     bool rebindUnderPressure() const {
         return stage == Stage::Management && pressure == Pressure::SlowReader;
     }
+};
+
+struct RestartTicket {
+    unsigned instance{};
+    Id session{}, transport{}, generation{}, request{};
+    std::string payload;
+    bool operator==(const RestartTicket&) const = default;
 };
 
 // Value evidence returned to the external coordinator. No session or loop
@@ -135,6 +162,7 @@ struct Observations {
     std::size_t lateDisconnects{}, logicDrops{}, managementDrops{}, ownerDrops{};
     std::size_t offlineTargets{}, completedBroadcasts{}, outstandingTasks{};
     std::size_t highWater{}, pendingScopes{}, queueDepth{}, queueBytes{}, queueFull{};
+    std::size_t waiting{}, reserved{};
     bool gateEntered{}, readyToReplace{};
     Id attempt{};
     std::map<Id, std::vector<std::size_t>> batches;
@@ -150,7 +178,16 @@ public:
     net::InetAddress start();
     Observations observe() const;
     bool onlineSettled(std::size_t live, std::size_t retired);
+    void checkClientPaths(std::thread::id clientOwner) const;
+    void checkResidents(unsigned pulses) const;
+    void releaseOldOutput();
+    void finishRefresh();
+    void holdLogins();
+    void checkLogins(bool release);
+    void checkBurstQueue(bool bytes, unsigned rejects, bool release);
     bool finishBinding(Id id);
+    net::TcpServerStopFuture stopOriginal(RestartTicket& old);
+    void replayRestart(const RestartTicket& old);
     std::shared_ptr<TestGate> armHandler();
     std::shared_ptr<QueueGates> armQueue();
     void checkFull(std::size_t depth, std::size_t bytes, std::size_t rejects) const;
@@ -197,6 +234,9 @@ private:
     void submit(Client& client, std::string payload);
     void output(game::GameCommand command);
     void consume(game::GameCommand command);
+    RestartTicket ticket() const;
+    enum class Action { Heartbeat, Offline, Reply };
+    bool applyRestart(const RestartTicket& message, Action action);
     void reply(const Client& client, std::string payload, Id request = 0);
     void fanout(std::string payload);
     void dispatch(broadcast::BroadcastPlan plan);
@@ -208,6 +248,12 @@ private:
     static void record(const char* stage, const session::SessionBinding& binding, Id request,
                        std::size_t bytes, std::thread::id thread = std::this_thread::get_id());
     void guestBound(const Client& client, const session::SessionBinding& prior);
+    void sessionBound(const Client& client, const session::SessionBinding& prior);
+    void beginRefresh(const Client& client);
+    bool sessionBroadcastSettled() const;
+    void burstBound(const Client& client, const session::SessionBinding& prior);
+    void burstClosed(Id id, const Client& client, net::TcpConnectionCloseInfo info);
+    bool reclaimBurst(std::size_t retired);
     void guestClosed(Id id, const Client& client, net::TcpConnectionCloseInfo info);
     void sweepGuest();
     bool pruneGuests(std::size_t retired);
@@ -237,8 +283,14 @@ private:
     std::array<std::promise<void>, 2> workerExits_;
     std::atomic<std::size_t> ownerDrops_{0};
     session::SessionBinding original_, replacement_;
+    session::SessionBinding beforeRefresh_;
+    std::weak_ptr<const session::PlayerSession> firstSession_;
+    std::size_t refreshes_{};
     std::optional<session::SessionBinding> deferredOffline_;
     std::optional<game::GameCommand> heldOutput_;
+    // CR4/5, management only. A fresh login group and up to two committed results.
+    std::optional<std::vector<Id>> waiting_;
+    std::vector<game::GameCommand> reserved_;
     std::optional<broadcast::BroadcastPlan> heldPlan_;
     Id heldOwner_{};
     std::size_t heldBytes_{};

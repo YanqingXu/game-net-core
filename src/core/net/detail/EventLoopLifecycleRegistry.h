@@ -32,11 +32,13 @@ public:
 
     // Attaches one source-private participant whose callback is committed by
     // the first Running -> Quiescing transition even without an external
-    // signal. The participant consumes normal lifecycle-node capacity and
-    // follows the same generation, self-signal, and detach rules.
+    // signal. Public mailboxes must not inherit the active participant's
+    // permission to rearm internal cleanup during drain.
+    enum class DrainRearm { Allow, Deny };
     static EventLoopLifecycleSource attachQuiesceParticipant(
         EventLoop& loop,
-        EventLoop::Functor callback);
+        EventLoop::Functor callback,
+        DrainRearm rearm = DrainRearm::Allow);
 
     // Linux experimental build only. The currently dispatching quit
     // participant may request another turn after a failed submission.

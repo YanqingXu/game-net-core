@@ -7,6 +7,7 @@
 #include "gamenet/core/net/EventLoop.h"
 #include "gamenet/core/net/Socket.h"
 #include "gamenet/core/net/SocketsOps.h"
+#include "detail/EventLoopLifecycleRegistry.h"
 
 #include "gamenet/core/base/Logger.h"
 
@@ -25,6 +26,18 @@
 #include <utility>
 
 namespace gamenet::net {
+
+namespace {
+
+// CR0: Connector owns both registrations. Public cancellation may already
+// be sealed when the owner retires an attempt during quiescence.
+void retireTimer(EventLoop& loop, TimerId& timer) {
+    if (timer.valid()) {
+        detail::EventLoopLifecycleRegistry::retireTimer(loop, timer);
+    }
+}
+
+}  // namespace
 
 #ifdef _WIN32
 
@@ -92,16 +105,8 @@ Connector::Connector(EventLoop* loop, const InetAddress& serverAddr, ConnectorOp
 
 Connector::~Connector() {
     loop_->assertInLoopThread();
-    // Cancel any pending retry timer.
-    if (retryTimerId_.valid()) {
-        loop_->cancel(retryTimerId_);
-        retryTimerId_ = {};
-    }
-    // Cancel any pending connect timeout timer.
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
-    }
+    retireTimer(*loop_, retryTimerId_);
+    retireTimer(*loop_, connectTimeoutTimerId_);
     // Channel should already be removed before destruction.
     assert(!channel_);
 }
@@ -139,6 +144,10 @@ Connector::StateE Connector::state() const noexcept {
 
 void Connector::start() {
     loop_->assertInLoopThread();
+    if (loop_->phase() != EventLoopPhase::Running) {
+        stop();
+        return;
+    }
     startedOnce_ = true;
     connect_ = true;
 
@@ -147,11 +156,9 @@ void Connector::start() {
     }
 
     const std::uint64_t generation = ++requestGeneration_;
+    retireTimer(*loop_, retryTimerId_);
     if (state() == kConnecting) {
-        if (connectTimeoutTimerId_.valid()) {
-            loop_->cancel(connectTimeoutTimerId_);
-            connectTimeoutTimerId_ = {};
-        }
+        retireTimer(*loop_, connectTimeoutTimerId_);
 #ifdef _WIN32
         if (channel_ && cancelPendingConnectInLoop(channel_->fd())) {
             // finishCancelInLoop() observes the newer request generation and
@@ -177,14 +184,6 @@ void Connector::stop() {
 
 void Connector::restart() {
     loop_->assertInLoopThread();
-    if (retryTimerId_.valid()) {
-        loop_->cancel(retryTimerId_);
-        retryTimerId_ = {};
-    }
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
-    }
     retryDelayMs_ = initialRetryDelay_;
     if (state() == kConnected) {
         state_.store(kDisconnected, std::memory_order_release);
@@ -221,7 +220,8 @@ bool Connector::retryEnabled() const noexcept {
 
 void Connector::startInLoop(std::uint64_t generation) {
     loop_->assertInLoopThread();
-    if (!connect_ || generation != requestGeneration_) {
+    if (!connect_ || generation != requestGeneration_ ||
+        loop_->phase() != EventLoopPhase::Running) {
         return;
     }
     assert(state() == kDisconnected);
@@ -230,16 +230,8 @@ void Connector::startInLoop(std::uint64_t generation) {
 
 void Connector::stopInLoop() {
     loop_->assertInLoopThread();
-    // Cancel pending retry timer.
-    if (retryTimerId_.valid()) {
-        loop_->cancel(retryTimerId_);
-        retryTimerId_ = {};
-    }
-    // Cancel pending connect timeout timer.
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
-    }
+    retireTimer(*loop_, retryTimerId_);
+    retireTimer(*loop_, connectTimeoutTimerId_);
     if (state() == kConnecting) {
 #ifdef _WIN32
         if (channel_ && cancelPendingConnectInLoop(channel_->fd())) {
@@ -262,7 +254,8 @@ void Connector::connect(std::uint64_t generation) {
     }
     emitEvent(ConnectorEvent::ConnectAttempt);
 
-    if (generation != requestGeneration_ || !connect_) {
+    if (generation != requestGeneration_ || !connect_ ||
+        loop_->phase() != EventLoopPhase::Running) {
         return;
     }
 
@@ -293,6 +286,9 @@ void Connector::connect(std::uint64_t generation) {
         return;
     }
     connecting(sockfd, generation);
+    if (!channel_) {
+        return;  // timeout admission lost to quit before ConnectEx submission
+    }
 
     iocpConnect_ = std::make_shared<IocpConnectState>();
     iocpConnect_->owner = weak_from_this();
@@ -348,7 +344,8 @@ void Connector::connect(std::uint64_t generation) {
     LOG_ERROR << "Connector::connect error: " << sockets::errorMessage(savedError);
     emitEvent(ConnectorEvent::ConnectFailed);
     sockets::close(sockfd);
-    if (generation == requestGeneration_ && connect_) {
+    if (generation == requestGeneration_ && connect_ &&
+        loop_->phase() == EventLoopPhase::Running) {
         emitEvent(ConnectorEvent::TerminalFailure);
     }
 #endif
@@ -356,32 +353,43 @@ void Connector::connect(std::uint64_t generation) {
 
 void Connector::connecting(SocketFd sockfd, std::uint64_t generation) {
     loop_->assertInLoopThread();
-    if (generation != requestGeneration_ || !connect_) {
-        sockets::close(sockfd);
+    Socket pendingSocket(sockfd);
+    if (generation != requestGeneration_ || !connect_ ||
+        loop_->phase() != EventLoopPhase::Running) {
         return;
     }
-    state_.store(kConnecting, std::memory_order_release);
     assert(!channel_);
-    channel_ = std::make_unique<Channel>(loop_, sockfd);
+    auto channel = std::make_unique<Channel>(loop_, sockfd);
     auto weakThis = weak_from_this();
-    channel_->setWriteCallback([weakThis, generation] {
+    channel->setWriteCallback([weakThis, generation] {
         if (auto self = weakThis.lock()) {
             self->handleWrite(generation);
         }
     });
-    channel_->setErrorCallback([weakThis, generation] {
+    channel->setErrorCallback([weakThis, generation] {
         if (auto self = weakThis.lock()) {
             self->handleError(generation);
         }
     });
-    channel_->enableWriting();
-
-    // Register connect timeout timer if configured.
     if (connectTimeout_ > Duration::zero()) {
-        connectTimeoutTimerId_ = loop_->runAfter(connectTimeout_, [self = shared_from_this(), generation] {
-            self->handleConnectTimeout(generation);
-        });
+        const auto timeout = loop_->tryRunAfter(
+            connectTimeout_, [self = shared_from_this(), generation] {
+                self->handleConnectTimeout(generation);
+            });
+        if (timeout.result != PostResult::Accepted) {
+            return;
+        }
+        connectTimeoutTimerId_ = timeout.timerId;
     }
+    try {
+        channel->enableWriting();
+    } catch (...) {
+        retireTimer(*loop_, connectTimeoutTimerId_);
+        throw;
+    }
+    channel_ = std::move(channel);
+    (void)pendingSocket.releaseFd();
+    state_.store(kConnecting, std::memory_order_release);
 }
 
 void Connector::handleWrite(std::uint64_t generation) {
@@ -404,10 +412,7 @@ void Connector::handleWrite(std::uint64_t generation) {
         }
         if (!platform::updateConnectContext(channel_->fd())) {
             const int error = sockets::lastError();
-            if (connectTimeoutTimerId_.valid()) {
-                loop_->cancel(connectTimeoutTimerId_);
-                connectTimeoutTimerId_ = {};
-            }
+            retireTimer(*loop_, connectTimeoutTimerId_);
             const SocketFd sockfd = removeAndReleaseChannel();
             state_.store(kDisconnected, std::memory_order_release);
             LOG_ERROR << "Connector::handleWrite update connect context error: "
@@ -419,7 +424,9 @@ void Connector::handleWrite(std::uint64_t generation) {
     }
 #endif
 
-    if (generation != requestGeneration_ || !connect_) {
+    retireTimer(*loop_, connectTimeoutTimerId_);
+    if (generation != requestGeneration_ || !connect_ ||
+        loop_->phase() != EventLoopPhase::Running) {
 #ifdef _WIN32
         if (iocpConnect_ && iocpConnect_->canceling) {
             finishCancelInLoop();
@@ -430,12 +437,6 @@ void Connector::handleWrite(std::uint64_t generation) {
         sockets::close(staleFd);
         state_.store(kDisconnected, std::memory_order_release);
         return;
-    }
-
-    // Cancel connect timeout timer on success path.
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
     }
 
     // Remove channel before delivering fd — ownership transfers to upper layer.
@@ -503,7 +504,8 @@ void Connector::handleWrite(std::uint64_t generation) {
             std::memory_order_acquire);
     };
     Socket connectedSocket(sockfd);
-    if (generation == requestGeneration_ && connect_ && newConnectionCallback_) {
+    if (generation == requestGeneration_ && connect_ && newConnectionCallback_ &&
+        loop_->phase() == EventLoopPhase::Running) {
         const SocketFd transferredFd = connectedSocket.releaseFd();
         try {
             // Ownership linearizes at callback entry. The receiver must put
@@ -544,11 +546,7 @@ void Connector::handleError(std::uint64_t generation) {
     }
 #endif
 
-    // Cancel connect timeout timer.
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
-    }
+    retireTimer(*loop_, connectTimeoutTimerId_);
 
     const SocketFd sockfd = removeAndReleaseChannel();
     state_.store(kDisconnected, std::memory_order_release);
@@ -601,20 +599,28 @@ void Connector::retry(SocketFd sockfd, std::uint64_t generation) {
         return;
     }
     state_.store(kDisconnected, std::memory_order_release);
+    if (loop_->phase() != EventLoopPhase::Running) {
+        return;
+    }
     if (connect_ && retryEnabled()) {
+        // RetryScheduled observers can veto this decision synchronously.
         emitEvent(ConnectorEvent::RetryScheduled);
-        if (generation != requestGeneration_ || !connect_ || !retryEnabled()) {
+        if (generation != requestGeneration_ || !connect_ || !retryEnabled() ||
+            loop_->phase() != EventLoopPhase::Running) {
             return;
         }
-        // Schedule retry with backoff via EventLoop timer.
-        retryTimerId_ = loop_->runAfter(retryDelayMs_, [self = shared_from_this(), generation] {
-            if (generation != self->requestGeneration_ || !self->connect_) {
+        const auto scheduled = loop_->tryRunAfter(retryDelayMs_, [weak = weak_from_this(), generation] {
+            auto self = weak.lock();
+            if (!self || generation != self->requestGeneration_ || !self->connect_) {
                 return;
             }
             self->retryTimerId_ = {};
             self->startInLoop(generation);
         });
-        // Exponential backoff: double the delay up to max.
+        if (scheduled.result != PostResult::Accepted) {
+            return;
+        }
+        retryTimerId_ = scheduled.timerId;
         retryDelayMs_ = std::min(retryDelayMs_ * 2, maxRetryDelayMs_);
     } else if (connect_) {
         emitEvent(ConnectorEvent::TerminalFailure);
@@ -624,6 +630,12 @@ void Connector::retry(SocketFd sockfd, std::uint64_t generation) {
 #ifdef _WIN32
 
 bool Connector::cancelPendingConnectInLoop(SocketFd sockfd) noexcept {
+    // Dequeue retires the kernel obligation before dispatch. A reentrant
+    // stop/start must preserve the observer until finishCancelInLoop releases
+    // the self guard and applies the latest generation, even in that gap.
+    if (iocpConnect_ && iocpConnect_->canceling) {
+        return true;
+    }
     if (!iocpConnect_ || !iocpConnect_->pending) {
         return false;
     }
@@ -654,10 +666,7 @@ bool Connector::cancelPendingConnectInLoop(SocketFd sockfd) noexcept {
 void Connector::finishCancelInLoop() {
     loop_->assertInLoopThread();
 
-    if (connectTimeoutTimerId_.valid()) {
-        loop_->cancel(connectTimeoutTimerId_);
-        connectTimeoutTimerId_ = {};
-    }
+    retireTimer(*loop_, connectTimeoutTimerId_);
 
     const bool retryAfterCancel =
         iocpConnect_ && iocpConnect_->retryAfterCancel && connect_ &&
@@ -677,6 +686,11 @@ void Connector::finishCancelInLoop() {
         iocpConnect_->retryAfterCancel = false;
     }
     connectStopGuard_.reset();
+    // Quit can race the cancellation packet. Finish the outstanding
+    // operation above, but publish no decision from a draining loop.
+    if (loop_->phase() != EventLoopPhase::Running) {
+        return;
+    }
     if (retryAfterCancel) {
         retry(kInvalidSocket, requestGeneration_);
     } else if (startNewGeneration) {

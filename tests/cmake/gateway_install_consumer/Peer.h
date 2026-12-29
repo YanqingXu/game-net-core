@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Gateway.h"
+#include "BulkFrame.h"
 
 #include <gamenet/core/net/SocketsOps.h>
 
@@ -14,12 +15,18 @@
 
 namespace gateway {
 
+static_assert(BulkFrame::block == blockBytes && BulkFrame::size == bulkBytes + 4);
+
 // Independently encode the wire format and compare the entire byte stream,
 // including lengths. Only the external coordinator uses blocking sockets.
 inline std::string wire(std::string_view payload) {
     GW_CHECK(payload.size() <= bulkBytes);
     const auto length = htonl(static_cast<std::uint32_t>(payload.size()));
-    return std::string(reinterpret_cast<const char*>(&length), sizeof(length)).append(payload);
+    std::string result;
+    result.reserve(sizeof(length) + payload.size());
+    result.append(reinterpret_cast<const char*>(&length), sizeof(length));
+    result.append(payload);
+    return result;
 }
 
 class Peer {
@@ -29,7 +36,12 @@ public:
     static void beginScenario() { peerCount_ = 0; }
 
     explicit Peer(const net::InetAddress& address, int receiveBuffer = 0)
-        : socket_(::socket(address.family(), SOCK_STREAM, IPPROTO_TCP)) {
+        : Peer(Accepted{::socket(address.family(), SOCK_STREAM, IPPROTO_TCP)}, receiveBuffer) {
+        GW_CHECK(::connect(socket_, address.getSockAddr(), address.getSockAddrLen()) == 0);
+    }
+
+    struct Accepted { net::SocketFd fd; };
+    explicit Peer(Accepted socket, int receiveBuffer = 0) : socket_(socket.fd) {
         GW_CHECK(socket_ != net::kInvalidSocket);
 #ifdef _WIN32
         const DWORD timeout = 4000;
@@ -44,8 +56,10 @@ public:
             GW_CHECK(::setsockopt(socket_, SOL_SOCKET, SO_RCVBUF,
                      reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer)) == 0);
         }
-        GW_CHECK(::connect(socket_, address.getSockAddr(), address.getSockAddrLen()) == 0);
     }
+
+    auto localPort() const { return net::InetAddress(net::sockets::getLocalAddr(socket_)).port(); }
+    auto remotePort() const { return net::InetAddress(net::sockets::getPeerAddr(socket_)).port(); }
 
     Peer(const Peer&) = delete;
     Peer& operator=(const Peer&) = delete;
@@ -66,11 +80,26 @@ public:
         }
     }
 
-    void expect(std::string_view payload) {
-        auto expected = wire(payload);
-        std::string received(expected.size(), '\0');
+    std::string readFrame(std::string_view payload) {
+        GW_CHECK(payload.size() <= bulkBytes);
+        const auto length = htonl(static_cast<std::uint32_t>(payload.size()));
+        std::string received(sizeof(length) + payload.size(), '\0');
         readExact(received.data(), received.size());
-        GW_CHECK(received == expected);
+        GW_CHECK(std::string_view(received).starts_with(
+            std::string_view(reinterpret_cast<const char*>(&length), sizeof(length))));
+        GW_CHECK(std::string_view(received).substr(sizeof(length)) == payload);
+        return received;
+    }
+
+    std::string readBulkFrame() {
+        std::string received(BulkFrame::size, '\0');
+        readExact(received.data(), received.size());
+        GW_CHECK(BulkFrame::complete(received));
+        return received;
+    }
+
+    void expect(std::string_view payload) {
+        const auto received = readFrame(payload);
         if (payload.size() > 128) {
             std::printf("peer received frame bytes=%zu peer=%zu sequence=%zu\n",
                         received.size(), ordinal_, ++sequence_);

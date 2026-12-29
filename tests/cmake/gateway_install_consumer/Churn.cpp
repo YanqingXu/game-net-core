@@ -7,7 +7,7 @@ namespace gateway {
 
 std::shared_ptr<TestGate> Gateway::armHandler() {
     logicOwner_.assertInLoopThread();
-    GW_CHECK(options_.churn && !handlerGate_);
+    GW_CHECK((options_.churn || options_.sessions) && !handlerGate_);
     handlerGate_ = std::make_shared<TestGate>();
     return handlerGate_;
 }
@@ -74,18 +74,23 @@ void Gateway::guestClosed(Id id, const Client& client, net::TcpConnectionCloseIn
 // notifications are delayed. They own neither a socket nor a session view.
 void Gateway::replayOffline() {
     management_.assertInLoopThread();
-    const Id c = retired_ + 5;
+    const Id c = options_.sessions ? 4 : retired_ + 5;
     const auto& guest = clients_.at(c);
     GW_CHECK(late_.size() == 2 && guest.phase == Phase::Online);
+    const auto survivor = sessions_.findByTransport({c});
+    GW_CHECK(survivor && guest.binding.tracked() && guest.binding.isCurrent());
+    const auto activity = survivor->lastActivity();
     for (Id id : {c - 1, c - 2}) {
         const auto& old = late_.at(id);
         GW_CHECK(!clients_.contains(id) && !old.isCurrent());
         GW_CHECK(old.transportId().value == id && old.sessionId() == guest.binding.sessionId());
         GW_CHECK(old.generation() < guest.binding.generation());
-        GW_CHECK(!sessions_.heartbeat({id}, Clock::now()));
+        GW_CHECK(!sessions_.heartbeat({id}, activity + 1s));
         retireBinding(id, old);
         const auto current = sessions_.findByTransport({c});
-        GW_CHECK(current && current == sessions_.findByPlayer("guest") && sessions_.size() == 3);
+        GW_CHECK(current == survivor && current->lastActivity() == activity);
+        GW_CHECK(current && current == sessions_.findByPlayer(options_.sessions ? "alice" : "guest"));
+        GW_CHECK(sessions_.size() == (options_.sessions ? 2U : 3U));
         GW_CHECK(guest.binding.isCurrent() && current->binding().generation() == guest.binding.generation());
         GW_CHECK(current->endpoint() == guest.endpoint);
         record("late-offline-ignored", old, 0, 0);

@@ -42,8 +42,8 @@ and delivers the connected fd upward through a narrow callback boundary.
   cross-thread facade
 - Channel mutation happens only on the owner loop thread
 - at most one connect attempt is in flight at any time
-- each start / stop / restart boundary advances an owner-loop request
-  generation; retry, timeout, and connect-completion work from an older
+- each new start, stop or restart advances an owner-loop request
+  generation. Retry, timeout and connect-completion work from an older
   generation may clean up its own resources but may not publish or resurrect
   a connection
 - diagnostic and new-connection callbacks may synchronously re-enter
@@ -58,7 +58,8 @@ and delivers the connected fd upward through a narrow callback boundary.
 - retry-delay configuration is immutable after the first `start()` and rejects
   late mutation before state changes. Callback and retry-enable replacement may
   remain runtime owner-loop operations because their reads share that owner
-- destruction removes Channel from Poller before releasing the socket
+- stop removes the connecting Channel before closing its socket. A pending
+  Windows cancellation holds the owner until that cleanup completes.
 
 ---
 
@@ -124,14 +125,16 @@ and delivers the connected fd upward through a narrow callback boundary.
   Channel registration leaves no preserved numeric SOCKET entry in IocpPoller
 - connect refused / network unreachable / timeout:
   close the socket, invoke error notification, optionally schedule retry
-- after the failure reason event, Connector emits exactly one
+- after the failure reason event, if the request is still current and the
+  loop is still Running, Connector emits exactly one
   `RetryScheduled` or `TerminalFailure` decision event for the current
   generation; TcpClient does not infer terminality by enqueueing a later
   ordinary task
 - EINTR during connect: retry immediately
 - getsockopt(SO_ERROR) non-zero after writable event: treat as connect failure
 - self-connect detection (local addr == peer addr): close and retry
-- destruction during pending connect: close socket, remove Channel, no callback
+- before releasing the owner during pending connect, stop the attempt and
+  allow completion cleanup to retire the Channel and socket
 - destruction during pending retry timer: cancel timer, no callback
 - stop invalidates the current request generation before canceling timers or
   an in-flight connect; a canceled retry callback cannot start a later attempt
@@ -148,6 +151,9 @@ and delivers the connected fd upward through a narrow callback boundary.
   nor a shutdown completion obligation
 - the temporary Connector self guard keeps owner state available for completion
   cleanup but is not a substitute for EventLoop final-drain tracking
+- dequeue retires the kernel obligation before owner dispatch. A repeated
+  stop or replacement in that interval must preserve an ongoing cancellation's
+  channel until its consumer releases the guard and resolves the latest intent.
 
 ---
 
@@ -156,8 +162,8 @@ Connector operates as an explicit state machine:
 - **kDisconnected**: idle, no socket, no Channel
 - **kConnecting**: socket created, connect initiated, Channel registered
   for writable event (EINPROGRESS path)
-- **kConnected**: fd delivered to upper layer, Connector is idle
-  (socket ownership transferred)
+- **kConnected**: success observer runs before fd delivery. The fd becomes
+  receiver-owned at callback entry. Connector remains idle after handoff.
 
 Transitions:
 - kDisconnected → kConnecting: start() called
@@ -168,10 +174,20 @@ Transitions:
 
 Request-generation rules:
 - start, stop, and restart advance a monotonically increasing generation on
-  the owner loop
+  the owner loop. A repeated start while kConnected is a no-op.
 - Channel callbacks, connect-timeout callbacks, and retry timers capture the
   generation that created them
 - a callback with a stale generation cannot deliver an fd or schedule retry
+- CR0 retires a previous backoff before start can replace its timer id.
+  Stop, restart and completion use synchronous owner retirement even after
+  public cancellation closes. A backoff callback observes its owner weakly.
+  The timeout cannot replace the IOCP cancellation guard or completion lease.
+  No attempt, retry or handoff starts from quiescing work. If the failure
+  observer quits, drain cancellation and suppress the subsequent decision,
+  including TerminalFailure from a delayed ConnectEx cancellation.
+- RetryScheduled reports the decision before timer registration. A synchronous
+  stop, restart or retry disable must still veto that decision. Disabling
+  retry after registration changes the next decision, not the committed timer.
 - a stale success continuation may close only its still-owned fd and may change
   `kConnected` to `kDisconnected` only if that exact state is still current;
   it cannot store over a newer generation's `kConnecting`
@@ -219,7 +235,8 @@ Request-generation rules:
 - restart after backoff growth restores the caller-configured initial delay
 - `tests/contract/connector/test_connector_retry_stop.cpp` verifies stop()
   after retry scheduling prevents a later listener from receiving a stale retry
-  connection
+  connection. It also checks superseded backoff, owner release, retry veto,
+  timeout retirement and the failure decision across quit.
 - `tests/contract/tcp_client/test_tcp_client_repeated_connect.cpp` verifies
   queued duplicate connect requests cannot collide with deferred destruction of
   the completed Connector Channel after the first connection tears down

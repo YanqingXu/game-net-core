@@ -21,6 +21,13 @@ from verify_gateway_resources import policy, replay, registration, summary
 from verify_gateway_traces import require
 
 
+def affinity_mask(kernel, handle):
+    mask, system = ctypes.c_size_t(), ctypes.c_size_t()
+    if not kernel.GetProcessAffinityMask(ctypes.c_void_p(handle), ctypes.byref(mask), ctypes.byref(system)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return mask.value
+
+
 class Windows:
     """Read-only query of our child. No handles are opened in the measured process."""
 
@@ -113,7 +120,8 @@ def save(path: Path, data: dict) -> None:
 
 
 def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Path,
-            *, probe: str | None = None, soak: bool = False) -> dict:
+            *, probe: str | None = None, soak: bool = False, recovery: bool = False, thread_log=None) -> dict:
+    require(thread_log is None or (recovery and profile["system"] == "Windows"), "thread census scope")
     require(probe in (None, "original", "batched"), "unknown allocation probe")
     folder.mkdir()
     digest = file_digest(contract)
@@ -130,9 +138,21 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
         last = (profile["ticks"]+1)*rounds+1
         deadline = started + (60 + rounds*(2*profile["ticks"]+2))*1_000_000_000
     diagnostics = (folder/"allocations.log").open("xb") if probe else nullcontext(subprocess.STDOUT)
+    if recovery:
+        require(not probe and not soak and rounds in (1, 62), "invalid CR6 mode")
+        mode = "--cr6"
+        last = profile["ticks"] * rounds + 1
+        deadline = started + profile["timeout_s"] * 1_000_000_000
+        diagnostics = (folder/"native.err").open("xb")
+    batched = soak or recovery
+    environment = None
+    if recovery and "linux_mmap_threshold" in profile:
+        require(platform.system() == "Linux" and profile["linux_mmap_threshold"] == 131072,
+                "unexpected CR6 allocation profile")
+        environment = {**os.environ, "MALLOC_MMAP_THRESHOLD_": "131072"}
     with diagnostics as errors, subprocess.Popen(
             [str(binary), mode, str(rounds)], cwd=binary.parent,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child:
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, env=environment) as child:
         # In an OL5 run a blocked filesystem must not delay notification
         # of a sample already emitted by the child. Only immutable batches
         # cross this queue. Reject saturation rather than dropping records.
@@ -154,7 +174,7 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
                 while row := child.stdout.readline(513):
                     require(len(row) <= 512 and row.endswith(b"\n"), "invalid child output")
                     block.extend(row)
-                    boundary = row.startswith(b"ol4 ")
+                    boundary = row.startswith(b"cr6 sample=" if recovery else b"ol4 ")
                     if boundary:
                         messages.put_nowait(int(row.split()[1].split(b"=")[1]))
                     if boundary or len(block) >= 65536:
@@ -179,29 +199,40 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
             except Exception as exc:
                 messages.put_nowait(exc)
 
-        if soak:
+        if batched:
             writer = threading.Thread(target=write_batches, daemon=True)
             writer.start()
-        reader = threading.Thread(target=read_soak if soak else pump, daemon=True)
+        reader = threading.Thread(target=read_soak if batched else pump, daemon=True)
         reader.start()
         observer = None
+        census = None
         try:
             observer = Windows(child.pid) if profile["system"] == "Windows" else Linux(child.pid)
+            if thread_log is not None:
+                from gateway_windows_threads import Census
+                census = Census(child, thread_log)
             with series.open("x", encoding="ascii") as log:
                 seq = 0
                 period = profile["period_ms"] * 1_000_000
                 due = deadline
+                progress = started
                 deferred = None
                 while True:
                     now = time.monotonic_ns()
                     require(now < deadline, "resource consumer timeout")
+                    if recovery:
+                        require(now-progress <= (profile["max_gap_ms"]+profile["clock_skew_ms"])*1_000_000,
+                                "CR6 checkpoint timeout")
                     if now >= due:
                         ticket = -1
                     elif deferred is not None:
                         ticket, deferred = deferred, None
                     else:
+                        until = min(deadline, due)
+                        if recovery:
+                            until = min(until, progress + (profile["max_gap_ms"]+profile["clock_skew_ms"])*1_000_000)
                         try:
-                            ticket = messages.get(timeout=(min(deadline, due)-now)/1e9)
+                            ticket = messages.get(timeout=(until-now)/1e9)
                         except queue.Empty:
                             continue
                     if isinstance(ticket, Exception):
@@ -214,12 +245,18 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
                     if ticket != -1 and timestamp >= due:
                         deferred, ticket = ticket, -1
                     values = observer.read()
-                    log.write(json.dumps(dict(seq=seq, pid=child.pid, ticket=ticket,
-                                              us=(timestamp-started)//1000, values=values)) + "\n")
+                    sample = dict(seq=seq, pid=child.pid, ticket=ticket, us=(timestamp-started)//1000, values=values)
+                    if recovery and "windows_affinity" in profile:
+                        sample["affinity"] = affinity_mask(observer.kernel, observer.handle)
+                        require(sample["affinity"] == profile["windows_affinity"], "child CPU mask changed")
+                    log.write(json.dumps(sample) + "\n")
                     seq += 1
                     if ticket == -1:
                         due += period
                     else:
+                        progress = timestamp
+                        if census:
+                            census.record(ticket)
                         if ticket == 0:
                             due = timestamp + period
                         if ticket == last:
@@ -228,14 +265,16 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
                         child.stdin.write(b"\n")
                         child.stdin.flush()
             require(child.wait(timeout=5) == 0, "consumer failed, see pressure.log")
+            if census:
+                census.finish()
             reader.join(timeout=5)
             require(not reader.is_alive(), "unfinished trace writer")
-            if soak:
+            if batched:
                 writer.join(timeout=5)
                 require(not writer.is_alive(), "unfinished batch writer")
         except BaseException:
             child.kill()
-            if soak:
+            if batched:
                 try:
                     batches.put_nowait(None)
                 except queue.Full:
@@ -244,13 +283,16 @@ def capture(binary: Path, folder: Path, rounds: int, profile: dict, contract: Pa
         finally:
             if observer:
                 observer.close()
+            if census:
+                census.close()
     finished = time.monotonic_ns()
     require(file_digest(binary) == profile["binary_sha256"] and file_digest(contract) == digest,
             "binary or registration changed during capture")
     save(folder/"run.json", dict(pid=child.pid, begin_ns=started, end_ns=finished, rounds=rounds,
                                  contract_sha256=digest, binary_sha256=profile["binary_sha256"],
-                                 trace_sha256=file_digest(trace), samples_sha256=file_digest(series)))
-    if soak:
+                                 trace_sha256=file_digest(trace), samples_sha256=file_digest(series),
+                                 **({"stderr_sha256": file_digest(folder/"native.err")} if recovery else {})))
+    if batched:
         return dict(pid=child.pid, samples=seq)
     return replay(folder, profile, contract, rounds)
 

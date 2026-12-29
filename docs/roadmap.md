@@ -1,5 +1,59 @@
 # Roadmap
 
+## Client recovery and session consistency (CR0–CR6.3)
+
+The [local closeout](reviews/cr-closeout.md) ties the matrix to a single
+candidate after review fixes for nested control admission, ConnectEx
+cancellation dispatch and isolated CMake source staging. It distinguishes
+the default CI consumer from the stage-storage endurance configuration.
+
+The [CR0–CR6 matrix](development/cr0-client-recovery.md) starts at the OL6
+merge `7a78d52e`. CR0 covers control admission at quit, retry and timeout
+retirement, automatic and explicit transport replacement, and stale heartbeat
+isolation in the installed GW/OL consumer. [CR1](development/cr1-tcp-client-gateway.md)
+drives two TcpClients on a separate loop through login, heartbeat, numbered
+replies, a shared broadcast and client-initiated shutdown. Its [review](reviews/cr1-tcp-client-gateway.md)
+records separate evidence while preserving the 23 GW tests.
+[CR2](development/cr2-client-recovery.md) interrupts a real reply across
+four transports, verifies automatic and explicit recovery, and stops during
+backoff and pending replacement. A direct client stays online throughout.
+See the [CR2 review](reviews/cr2-client-recovery.md).
+[CR3](development/cr3-session-isolation.md) covers two consecutive takeovers,
+another login on the same stream and a new session after logout. Its
+[review](reviews/cr3-session-isolation.md) tracks delayed replies, broadcasts,
+offline events, heartbeats and timers across sequence reuse.
+[CR4](development/cr4-reconnect-isolation.md) releases six returning clients
+together while a slow reader keeps one worker under pressure. The
+[CR4 review](reviews/cr4-reconnect-isolation.md) covers both residents'
+receipts during login, queue saturation, repeated takeovers and recovery
+across two cycles. [CR5](development/cr5-gateway-restart.md) restarts the
+gateway at the same address, exercises stop and quit during connect,
+binding, pending replies and retry, and replays an old result against
+identical numeric keys. The [CR5 review](reviews/cr5-gateway-restart.md)
+separates server drain, client retirement and application outcomes.
+[CR6](development/cr6-client-endurance.md) keeps two clients online across
+the five recovery scenarios and a planned restart in each measured minute.
+The [local review](reviews/cr6-client-endurance.md) separates functional
+results from resource gates for each measured configuration. Both default
+runs failed the resource gates.
+[CR6.1](development/cr61-resource-attribution.md) retains those failures,
+attributes private page and allocator changes, and bounds temporary
+scenario storage in the installed consumer. Its [review](reviews/cr61-resource-attribution.md)
+records a local pass on IOCP and epoll under the original CR6 limits
+for the consumer with stage storage enabled. The original default
+configuration remains unqualified.
+[CR6.2](development/cr62-windows-origins.md) checks Windows thread entry
+points and lifetimes against independent controls and accounts for private
+page changes. Its [review](reviews/cr62-windows-origins.md) separates the
+two installed Release runs from diagnostics and retained failures.
+[CR6.3](development/cr63-tsan-rss.md) measures Linux TSan shadow and
+metadata residency alongside the consumer's stage storage. Its
+[review](reviews/cr63-tsan-rss.md) covers the original RSS failures,
+full byte validation of both slow frames, independent TSan repeats and
+the two Release endurance runs under the existing limits.
+Recovery policy stays with the consumer. Remote CI awaits authorization
+and HP0 remains paused.
+
 ## KCP-C4 bounded development validation (2026-11-17)
 
 User authorization adds a default-OFF, non-installed `gamenet_kcp_validation`

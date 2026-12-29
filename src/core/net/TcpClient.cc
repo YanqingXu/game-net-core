@@ -55,14 +55,12 @@ PostResult TcpClientControl::post(unsigned operation) const noexcept {
         return PostResult::Shutdown;
     }
 
-    const std::uint64_t generation = state->nextGeneration++;
-    state->pendingOperation = operation;
-    state->pendingGeneration = generation;
+    // The owner takes this same lock before reading the mailbox. A rejected
+    // signal must leave an earlier committed cleanup intact across quit.
     const PostResult result = state->source.signal();
-    if (result != PostResult::Accepted &&
-        state->pendingGeneration == generation) {
-        state->pendingOperation = 0;
-        state->pendingGeneration = 0;
+    if (result == PostResult::Accepted) {
+        state->pendingOperation = operation;
+        state->pendingGeneration = state->nextGeneration++;
     }
     return result;
 }
@@ -122,7 +120,7 @@ TcpClient::TcpClient(
     controlState_ = std::make_shared<TcpClientControl::State>();
     controlState_->target = this;
     const auto controlState = controlState_;
-    controlState_->source = detail::EventLoopLifecycleRegistry::attach(
+    controlState_->source = detail::EventLoopLifecycleRegistry::attachQuiesceParticipant(
         *loop_,
         [controlState] {
             TcpClient* target = nullptr;
@@ -135,7 +133,8 @@ TcpClient::TcpClient(
             if (target != nullptr) {
                 target->driveControlInLoop();
             }
-        });
+        },
+        detail::EventLoopLifecycleRegistry::DrainRearm::Deny);
 }
 
 TcpClient::~TcpClient() {
@@ -201,6 +200,9 @@ PostResult TcpClient::tryConnect() noexcept {
             const std::uint64_t activeRequest =
                 activeConnectRequestId_.load(std::memory_order_acquire);
             if (activeRequest != 0) {
+                if (!ownerExecutor_.available()) {
+                    return PostResult::Shutdown;
+                }
                 std::lock_guard connectionLock(mutex_);
                 // A different id already owns the replacement. For the
                 // current id, close intent distinguishes a closing connection
@@ -503,18 +505,32 @@ void TcpClient::driveControlInLoop() {
         controlState->pendingGeneration = 0;
     }
 
-    switch (operation) {
-        case kControlConnect:
-            (void)tryConnect();
-            break;
-        case kControlDisconnect:
-            (void)tryDisconnect();
-            break;
-        case kControlStop:
-            (void)tryStop();
-            break;
-        default:
-            break;
+    if (operation == kControlConnect && loop_->phase() == EventLoopPhase::Running) {
+        (void)tryConnect();
+        return;
+    }
+
+    // CR0: the lifecycle signal already admitted this cleanup. Going back
+    // through the public executor would discard it once quit seals admission.
+    const bool cleanup = operation == kControlDisconnect || operation == kControlStop;
+    if (!cleanup && loop_->phase() == EventLoopPhase::Running) {
+        return;
+    }
+    std::uint64_t generation;
+    {
+        std::lock_guard lock(admissionMutex_);
+        activeConnectRequestId_.store(0, std::memory_order_release);
+        // A quiescence notification alone must not supersede a facade
+        // disconnect that is already in the normal queue.
+        if (cleanup) {
+            latestAcceptedOperationGeneration_ = nextOperationGeneration_++;
+        }
+        generation = latestAcceptedOperationGeneration_;
+    }
+    if (operation == kControlDisconnect) {
+        disconnectInLoop(generation);
+    } else {
+        stopInLoop(generation);
     }
 }
 
@@ -527,7 +543,7 @@ void TcpClient::connectInLoop(
     std::uint64_t requestId,
     std::uint64_t generation) {
     loop_->assertInLoopThread();
-    if (!isLatestAcceptedOperation(generation)) {
+    if (loop_->phase() != EventLoopPhase::Running || !isLatestAcceptedOperation(generation)) {
         return;
     }
     if (activeConnectRequestId_.load(std::memory_order_relaxed) != requestId) {
@@ -676,7 +692,7 @@ void TcpClient::newConnection(SocketFd sockfd) {
     loop_->assertInLoopThread();
 
     const std::uint64_t requestId = connectorRequestId_;
-    if (requestId == 0 ||
+    if (loop_->phase() != EventLoopPhase::Running || requestId == 0 ||
         activeConnectRequestId_.load(std::memory_order_relaxed) != requestId) {
         return;
     }

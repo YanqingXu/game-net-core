@@ -647,6 +647,59 @@ lifetime after pending/inbound/timer cleanup and buffered RPC dispatch retiremen
 - TcpClient destruction closes that mailbox and detaches its lifecycle node on
   the owner loop. Handles may outlive the client and observe
   OwnerUnavailable without dereferencing released client storage
+- CR0 keeps one timeout and one backoff slot per Connector. Retire each
+  superseded registration before losing its id, even during quit. Backoff
+  must not keep an otherwise idle Connector alive. A pending ConnectEx still
+  owns its completion obligation through cancellation. Consume the packet,
+  retire the channel and release the cancellation guard even when quit
+  suppresses the decision.
+  Between IOCP dequeue and consumer dispatch, preserve an in-progress
+  cancellation's observer even if a metric callback stops or restarts it.
+- Copied user callbacks and queued write notifications may outlive the
+  facade. Client recovery observers retain only an original epoch and weak
+  target across turns. Revoke before releasing a decoder, timer or request.
+  A new connection inherits neither fragments nor outstanding requests.
+- CR1 keeps a per-connection framer, one expected inbound frame and one
+  owner deadline. Check the original connection on every callback, retire
+  timer captures on settlement and release the client after callback return
+  and connection removal. Verify both connection weak references and owner
+  lifecycle nodes before stopping C. Each broadcast target owes one receipt.
+- CR2 retains the TcpClient across transports. Discard the partial decoder
+  and release the deadline capture on disconnect before accepting the next
+  JOIN. Prove the old weak target expired. The coordinator owns both relay
+  sockets and the listener. No logger callback borrows a client or keeps
+  the diagnostic buffer beyond synchronous emission.
+- CR3 retains only bounded, owned decoded values and original identities
+  across logins. A client request is scoped by client, connection epoch,
+  login and sequence. Retire it once before reusing a slot. A late result
+  must not cancel the current timer. Existing retains the original socket
+  and endpoint, while retiring the old binding and application captures.
+- CR4 retains the same client instances across grants. Require old weak
+  connection and deadline release before each explicit reconnect. M owns
+  the pending JOIN set and the reserved resident outputs. Keep both original
+  resident bindings and retire temporary transport, endpoint and session
+  witnesses only after actual disconnect, index cleanup and weak expiry.
+- CR5 retires each gateway on its original M after L retirement and both
+  worker exits. Only a value copy of the old result and the shared stop
+  outcome survive. The replacement must check the issuing instance before
+  touching its indexes or spending its pending result. Controls may outlive
+  client owners. No connection or loop reference may follow them.
+- CR6 retains two original clients, their current bindings and constant
+  counters. Discard per-read batch history on this route. Each temporary
+  scenario must release all of its owners before the next heartbeat.
+  Use bounded logging queues and replay one bounded scenario at a time.
+- CR6.1 diagnostic counters retain no connection, session or thread handle.
+  The installed consumer may reuse returned blocks within a temporary case.
+  Its storage must balance calls and bytes, release every mapping after the
+  temporary threads join and before the next ticket, and fail closed on an
+  outstanding allocation. Persistent loop allocations stay on the system heap.
+- CR6.2 observers own only their snapshots and query handles. Bind each
+  lifetime to the child PID, thread ID and creation time. Close handles on
+  success and failure. Never export virtual addresses or read page contents.
+- CR6.3 lets the slow client retain a pattern and offset instead of a
+  payload copy. It cannot retain borrowed callback data. The relay owns
+  its complete receive buffer until forwarding finishes. Keep storage
+  settlement and whole-process accounting independent of diagnostic labels.
 
 ## 8. Callback Exception State
 - Exception records borrow no callback-owned storage; `std::exception_ptr`
