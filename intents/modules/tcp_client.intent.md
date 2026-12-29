@@ -71,6 +71,11 @@ all while preserving the same owner-loop discipline as the server side.
   functor saturation and is processed once or superseded by a newer generation
 - a handle call after mailbox closure returns OwnerUnavailable without reading
   TcpClient storage
+- CR0 keeps three identities distinct. A control generation selects the
+  latest admitted mailbox operation. A facade request can span several
+  attempts and successful automatic reconnects. Each published connection
+  is a new transport. None of these identifies a game session or a delivered
+  request. Consumers requiring ordered control use a single ingress.
 
 ---
 
@@ -115,13 +120,25 @@ all while preserving the same owner-loop discipline as the server side.
 - Connector state machine transitions happen on the owner loop thread only
 - `TcpClientControl::tryConnect/tryDisconnect/tryStop` may run on any thread;
   they update only the shared mailbox and signal its lifecycle source
+- `TcpClientControl::available()` observes the mailbox target. The loop can
+  already have sealed admission. Inspect the result of each operation.
+- Control always requests external admission, including a call from a
+  connection callback nested inside mailbox cleanup. During drain all
+  three operations return Shutdown while the target remains live.
 - the lifecycle callback snapshots the newest operation, releases the mailbox
   lock, and only then invokes the live TcpClient facade on the owner loop
+- the same node participates in quiescence. Rejected signals leave the
+  accepted mailbox entry intact. Admitted stop/disconnect execute as owner
+  cleanup even after public admission seals. Quit cancels connector work,
+  including an unstarted connect, without superseding an admitted disconnect.
+  Sealed admission rejects even a repeated connect. An application closes
+  established connections and settles their output before leaving the loop.
 
 ---
 
 ## 7. Ownership Rules
-- TcpClient owns Connector (unique_ptr or scoped member)
+- TcpClient owns a shared Connector. A cancellation guard may retain it until
+  the original ConnectEx completion has retired.
 - TcpClient holds TcpConnection via shared_ptr after connect succeeds
 - TcpConnection close callback must prevent use-after-free of TcpClient
   (e.g. via weak capture or explicit guard, same discipline as TcpServer)
@@ -134,11 +151,15 @@ all while preserving the same owner-loop discipline as the server side.
 ---
 
 ## 8. Failure Semantics
-- connect failure (refused, timeout, network unreachable) is reported
-  explicitly through a connection callback with appropriate state
+- an attempt failure is a Connector event. Only terminal failure of the
+  current request reaches the terminal connect failure observer. An attempt
+  that never established has no connection up/down pair.
 - retry after failure uses the configured backoff strategy via EventLoop timer
 - stop() cancels pending retry or connect work so a later server start cannot
   resurrect a stopped client through a stale timer
+- stop() leaves a live connection open. Disconnect requests graceful
+  shutdown instead. Disabling retry changes future retry decisions and is
+  not a cancellation barrier for already scheduled work.
 - stop() during an in-flight ConnectEx cancels and drains the connector-owned
   operation before releasing Channel storage
 - disconnect during an active connect attempt cancels Connector cleanly
@@ -220,9 +241,14 @@ runtime retry enable/disable remains marshaled through the facade.
   fd close, terminal notification after request release, synchronous reconnect
   admission, stale Connector settlement isolation, and a healthy replacement
   lifecycle
-- connect to a refused port reports failure through connection callback
+- connect to a refused port without retry reports terminal failure
 - disconnect cancels pending connect and cleans up Channel registration
-- reconnect after server-initiated close uses configured backoff delay
+- after removal, a retained explicit replacement takes precedence. Otherwise
+  enabled retry with live connect intent restarts immediately with the initial
+  delay restored. Only failed attempts use the configured backoff.
+- `tests/contract/tcp_client/test_tcp_client_close_reason.cpp` distinguishes
+  automatic replacement and explicit re-entry, and checks the original
+  terminal sequence and a live replacement after stale work.
 - `tests/contract/tcp_client/test_tcp_client_retry_stop_race.cpp` verifies
   stop() cancels pending retry before a later server start can connect
 - `tests/contract/tcp_client/test_tcp_client_retry_stop_soak.cpp` repeats the
@@ -289,7 +315,9 @@ runtime retry enable/disable remains marshaled through the facade.
   unavailable owner instead of collapsing them to a boolean
 - `tests/contract/tcp_client/test_tcp_client_control_lifetime.cpp` verifies
   queue-saturation admission, latest-operation coalescing, owner-loop
-  execution, lifecycle detach, and OwnerUnavailable after TcpClient destruction
+  execution, accepted cleanup across quit and rejected overwrite, sealed
+  duplicate admission, no late startup, lifecycle detach, and OwnerUnavailable
+  after TcpClient destruction
 - `tests/contract/tcp_client/test_tcp_client_close_reason.cpp` verifies client
   close-info propagation and first-close-reason preservation
 - a queued request observes an expired TcpClient target and performs no

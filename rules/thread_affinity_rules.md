@@ -592,6 +592,61 @@ No other direct mutation path is allowed for core loop state.
   still publishes a live target
 - TcpClient closes the mailbox and detaches the lifecycle node on the owner
   loop before destruction, so stale handles return OwnerUnavailable
+- CR0 commits mailbox replacement only with a successful signal. The same
+  node stops Connector on quiescence. Apply committed cleanup on the owner
+  without a second public admission. A quit notification alone cannot advance
+  facade ordering past a queued disconnect. Do not start recovery in drain.
+  Public control re-entry from that node always uses external admission.
+  Check this under the lifecycle lock, including callbacks nested in cleanup.
+  Recheck the loop phase after a failure observer and after asynchronous
+  cancellation before publishing a retry or terminal failure decision.
+- Client decoding, epoch changes, deadlines and request settlement belong to
+  the client loop. Hand off owned values only. The gateway management loop
+  alone verifies its session indexes. A coordinator may compare the two
+  observations but cannot access either loop's mutable state.
+- In CR1, construct and retire both TcpClients on one additional C loop.
+  Compare the actual C, M, L and two connection owner thread identities.
+  Only the coordinator waits. Use checked posts and value snapshots across
+  loops. Read addresses on the connection owner and never infer the player
+  from worker notification order.
+- In CR2 only the coordinator may block on the loopback relay. Correlate
+  diagnostic failure on C with the sole connecting client, then observe a
+  subsequent owner turn before changing the listener. Follow cross-thread
+  facade stop with an owner barrier. A synchronous close observer can
+  supersede a pending replacement before removal.
+- CR3 stages real old replies on C and expiration callbacks on that same
+  loop. The coordinator releases L and N gates directly. M authenticates
+  and validates delayed same-transport operations in one turn. Do not post
+  an unchecked transport-only mutation after validating a generation.
+- CR4 posts a whole reconnect group to C in one turn. The slow reader has
+  its own loop. Only the coordinator performs blocking relay I/O. L may
+  pause outside a queue lock until the coordinator releases it. N and M stay
+  runnable. N publication order across workers need not match transport
+  allocation. M routes by original bindings and holds two resident results.
+- CR5 uses a continuing client loop C and two retiring owners X and Y.
+  Only the coordinator joins, observes stop futures and releases bounded
+  gates. External stops use copied controls. Retire application timers on
+  the running owner before quit. After sealing, permit only owner cleanup
+  and previously admitted work. Never post a barrier to a retired loop.
+- CR6 keeps a separate C, M, L and two N owners for the continuing pair.
+  Only the coordinator starts successive fixtures, paces requests and
+  acknowledges sample boundaries. Run each CR case to full join before
+  switching its diagnostics. The external supervisor samples by child PID.
+- CR6.1 takes diagnostic snapshots on the coordinator between settlement
+  and acknowledgement. Temporary threads must still exit and join in each
+  scenario. Each of the five resident loops registers on its own thread
+  before the coordinator opens the first temporary case. Storage follows
+  the allocating thread, regardless of which thread deletes a block.
+  Serialization of allocation metadata cannot cover networking, callbacks,
+  waits or thread joins.
+- CR6.2 may observe thread metadata in the supervisor, never in a reactor
+  callback. The five persistent owners register on their own threads.
+  Calibration callbacks must run outside the observed gateway process.
+  No thread may be paused or redirected to aid measurement.
+- CR6.3 checks the slow frame on S. The coordinator verifies the relay's
+  actual bytes before forwarding. It may acknowledge diagnostic snapshots
+  after joins and before unmapping, outside the stage lock. Only the
+  supervisor reads its child process's memory accounting.
 
 ## 7. TcpConnection
 - State transitions occur on owning EventLoop thread

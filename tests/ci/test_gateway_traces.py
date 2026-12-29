@@ -5,6 +5,7 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -53,6 +54,19 @@ gateway finished=binding
 
 
 class GatewayTraces(unittest.TestCase):
+    def test_isolated_consumer_sources(self):
+        from run_gateway_consumer import SOURCE, stage_consumer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "consumer"
+            stage_consumer(target)
+            expected = {p.name for p in SOURCE.iterdir()
+                        if p.name == "CMakeLists.txt" or p.suffix in (".h", ".cpp")}
+            self.assertTrue({"CMakeLists.txt", "BulkFrame.h", "BulkFrameTest.cpp"} <= expected)
+            self.assertEqual({p.name for p in target.iterdir()}, expected)
+            for name in expected:
+                self.assertEqual((target / name).read_bytes(), (SOURCE / name).read_bytes())
+
     def test_positive(self):
         verify_case("drain-idle", TRACE)
         verify_case("binding", BINDING)

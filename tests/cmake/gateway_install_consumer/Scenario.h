@@ -8,10 +8,17 @@
 #include <gamenet/core/net/EventLoopThread.h>
 
 #include <initializer_list>
+#include <functional>
 
 namespace gateway {
 
 void join(Peer& peer, const std::string& player);
+void clientRoundTrip();
+void clientRecovery();
+void clientSessions();
+void clientBurst();
+void clientRestart();
+void clientEndurance(unsigned windows, int pid, std::string_view study = {});
 void soak(std::size_t waves, int pid);
 #ifdef GATEWAY_SOAK_STORAGE
 namespace storage {
@@ -21,8 +28,28 @@ void snapshot(char* record, std::size_t capacity);
 void stop();
 }
 #endif
-#ifdef GATEWAY_PAGE_PROBE
+#if defined(GATEWAY_PAGE_PROBE) || (defined(GATEWAY_RECOVERY_PROBE) && defined(_WIN32))
 void inspectPages(std::size_t ticket);
+#endif
+#ifdef GATEWAY_RECOVERY_PROBE
+void recoverySample(unsigned ticket);
+#endif
+#ifdef GATEWAY_RECOVERY_STORAGE
+namespace recovery_storage {
+#ifdef GATEWAY_RSS_PROBE
+// The coordinator alone issues these after all owner callbacks have returned.
+inline void inspectRss(const char* tag) {
+    std::printf("cr63 point=%s\n", tag);
+    GW_CHECK(std::fflush(stdout) == 0 && std::getchar() == '\n');
+}
+#endif
+#if defined(_WIN32) && defined(GATEWAY_RECOVERY_PROBE)
+void reportOwners();
+#endif
+void begin();
+void finish();
+void sample(char* out, std::size_t size);
+}
 #endif
 void overload(std::size_t rounds, int pid, bool resources = false);
 
@@ -30,9 +57,17 @@ class Scenario {
 public:
     explicit Scenario(Options options = {}) : resources_(options.resources) {
         on(management_, [&] {
+#ifdef GATEWAY_RECOVERY_STORAGE
+            if (options.endurance) recovery_storage::markResident();
+#endif
             gateway_ = std::make_unique<Gateway>(management_, logic_, options, gate_);
         });
-        on(logic_, [&] { gateway_->startLogic(); });
+        on(logic_, [&] {
+#ifdef GATEWAY_RECOVERY_STORAGE
+            if (options.endurance) recovery_storage::markResident();
+#endif
+            gateway_->startLogic();
+        });
         address = on(management_, [&] { return gateway_->start(); });
     }
 
@@ -40,6 +75,7 @@ public:
 
     // This runs on the coordinator. Never await a supervisor on M, L or N.
     void sample(const char* point);
+    net::TcpServerStopFuture drainRestart(RestartTicket* original, std::function<void()> duringDrain = {});
 
     template<class Predicate>
     Observations wait(const char* stage, Predicate ready) {
@@ -108,6 +144,13 @@ public:
     }
 
     void releaseLogic() { gate_.release(); }
+
+    std::shared_ptr<TestGate> pauseLogic() {
+        auto gate = std::make_shared<TestGate>();
+        GW_CHECK(logic_.executor().post([gate] { gate->pause(); }) == net::PostResult::Accepted);
+        wait("burst logic gate", [&](const auto&) { return gate->entered(); });
+        return gate;
+    }
 
     std::shared_ptr<TestGate> armHandler() {
         return on(logic_, [&] { return gateway_->armHandler(); });

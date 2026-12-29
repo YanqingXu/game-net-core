@@ -129,6 +129,9 @@ formal post-HP0 change requiring its own owner/lifecycle contracts.
 - repeated signals for one dirty generation coalesce; a callback that signals
   itself is deferred to a later lifecycle round and is never invoked
   recursively
+- an internal quit participant serving an external mailbox can opt out of
+  drain self-rearming. Its committed quit notification still runs. User
+  callbacks on its stack cannot inherit an internal drain privilege.
 - detach is owner-thread-only, invalidates the generation before returning,
   and stale copied sources cannot dirty a replacement node (ABA protection)
 - detach never releases callback/node storage while a committed notification

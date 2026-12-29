@@ -1,5 +1,51 @@
 # game-net-core 执行计划：HP0–HP8、callback RPC 与可选 TLS
 
+## CR0–CR6.3 本地收口与合入准备
+
+以 [CR0 验收矩阵](docs/development/cr0-client-recovery.md)为准。[收口终审](docs/reviews/cr-closeout.md)集中记录历史失败、收口修复和最终候选的独立验证。实际 CI 消费入口和启用阶段存储的小时级负载分别执行。远端验证、推送与合入留待授权，HP0 暂停。下列各阶段保留当时的判定。
+
+## CR6.3 Linux TSan 混合短测 RSS 复验
+
+按[驻留归因契约](docs/development/cr63-tsan-rss.md)分开测量应用阶段存储、TSan shadow 和元数据合计以及其他页。独立安装消费者逐字节验证大帧，保留两轮 4 MiB 慢读与真实重连。按原 128 MiB 门限复验十次 TSan 混合短测和双端 Release 正式耐久。[评审记录](docs/reviews/cr63-tsan-rss.md)保留原始失败和分组结论。HP0 继续暂停。
+
+## CR6.2 Windows 额外线程与私有页复验
+
+按[线程归因契约](docs/development/cr62-windows-origins.md)校准额外线程入口，按代核对存续时间。用常驻、延后和纯休眠进程对照，将线程增减与默认堆所在区的变化分开记录。阶段存储、原门限和双端独立消费者保持不变。[复验记录](docs/reviews/cr62-windows-origins.md)分列正式结果、插桩运行和未通过的证据。HP0 继续暂停。
+
+## CR6.1 资源增长归因与复验
+
+按[归因契约](docs/development/cr61-resource-attribution.md)分开验证 Windows 私有页与线程身份、Linux 堆映射与分配器留存。减少重复编码，在独立安装包消费者内按临时场景核销存储，保留全部原始资源读数。启用阶段存储的候选已在 Windows IOCP 和 Linux epoll 按原 CR6 门限完成一小时实测并通过本地验收。[本轮评审](docs/reviews/cr61-resource-attribution.md)区分诊断、修复候选与原始失败。HP0 保持暂停。
+
+## CR6 综合耐久与正式验收
+
+原 CR6 默认配置维持不放行。Windows 的 Private Bytes 和 Linux 的 RSS 未通过预登记资源门限。CR6.1 至 CR6.3 已按同位置采样归因并另行复验，保留所有原始失败。
+
+[CR6 耐久契约](docs/development/cr6-client-endurance.md)让两个真实 TcpClient 连续在线。每窗在同一进程内重新执行 CR1 至 CR5，逐窗核对恢复、换代、同址重启和并发退出。每端 50 轮短测与一小时实测分别留档。[CR6 评审](docs/reviews/cr6-client-endurance.md)按实测配置分别记录功能、资源与本地验收结论。远端 CI 和合入待授权，HP0 暂停。
+
+## CR5 网关重启与并发退出
+
+[CR5 退出契约](docs/development/cr5-gateway-restart.md)在原安装消费者增加 `--cr5`。旧网关完整退出后同址重建，只有重新授权的客户端恢复登录。复用相同数字标识和内容，验证旧消息隔离。连接中、退避中、登录中及等待业务回复时，分别核对跨线程停止、重复退出和循环退休。[CR5 评审](docs/reviews/cr5-gateway-restart.md)记录双端验证、反例及独立复审。
+
+## CR4 集中重连与在线玩家隔离
+
+[CR4 压力契约](docs/development/cr4-reconnect-isolation.md)在原安装消费者增加 `--cr4`。六个真实客户端同批重连，两个网络线程各保留一名常驻玩家。每轮叠加慢读、按条数与字节数拒绝、两次顶替及拒绝后的新代往返，退回原静稳点后再复压。[CR4 评审](docs/reviews/cr4-reconnect-isolation.md)记录双端结果、反证及只读复核。
+
+## CR3 会话换代与迟到消息隔离
+
+[CR3 会话隔离契约](docs/development/cr3-session-isolation.md)在原安装消费者增加 `--cr3`。真实客户端依次顶替、原端点刷新、下线重登。复用序号时，核验被扣留的旧响应、广播、离线、心跳和超时逐项退役，常驻玩家继续往返。[CR3 评审](docs/reviews/cr3-session-isolation.md)记录双端与独立复审结果。
+
+## CR2 异常断开与自动重连
+
+[CR2 恢复契约](docs/development/cr2-client-recovery.md)在同一个独立消费者增加 `--cr2`。一名玩家直连驻留，另一名经回环中继经历四代真实连接，覆盖 EOF、重置、失败后自动与显式重连、退避及交接停止。[CR2 评审](docs/reviews/cr2-client-recovery.md)记录双端实收、断线终态、反例和独立复审。
+
+## CR1 真实 TcpClient 游戏网关最小闭环
+
+[独立安装消费者](docs/development/cr1-tcp-client-gateway.md)沿用原 23 项 GW 及 OL 短测，单列两名真实客户端的登录、心跳、编号请求、广播实收和主动退出。核对五个循环的归属、原绑定、完整帧和零在线后的排空。[CR1 评审](docs/reviews/cr1-tcp-client-gateway.md)记录双端结果与复跑入口。HP0 暂停。
+
+## CR0 客户端断线恢复与会话一致性
+
+从 OL6 合入点 `7a78d52e` 开始。[CR0–CR6 验收矩阵](docs/development/cr0-client-recovery.md)分开记录连接请求、传输代次、网关绑定和请求终态。CR0 处理退出时控制接纳、重试与超时回收，验证换连和旧心跳隔离。沿用 GW/OL 独立安装消费者，真实 TcpClient 登录与请求闭环留给 CR1。见[本地评审](docs/reviews/cr0-client-recovery.md)。HP0 暂停。
+
 ## OL5.1 Windows 私有页归因
 
 [Windows 私有页与双端复验](docs/development/ol51-windows-pages.md)沿用原阈值。Windows 独立消费者开启加入阶段有界复用、WSL2 Linux 使用原分配路径，最终源码各通过一小时实测和 50 轮短场景。允许进入 OL6 候选复审，保留默认堆波动和 Linux 早期 RSS 失败作为复审项。HP0 暂停。

@@ -484,6 +484,31 @@ static void runScenario(const char* name) {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     gamenet::net::sockets::ensureInitialized();
+#ifdef GATEWAY_RSS_PROBE
+    GW_CHECK(argc == 2 && std::string_view(argv[1]) == "--cr63-probe");
+#ifdef __SANITIZE_THREAD__
+    constexpr unsigned tsan = 1;
+#else
+    constexpr unsigned tsan = 0;
+#endif
+    std::printf("cr63 pid=%d tsan=%u\n", gateway::processId(), tsan);
+    gateway::clientEndurance(1, gateway::processId());
+    return 0;
+#endif
+    const auto option = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (option == "--cr1" || option == "--cr2" || option == "--cr3" || option == "--cr4" || option == "--cr5") {
+        const auto pid = gateway::processId();
+        const auto mode = argv[1] + 2;
+        std::printf("%s start pid=%d\n", mode, pid);
+        if (option == "--cr1") gateway::clientRoundTrip();
+        else if (option == "--cr2") gateway::clientRecovery();
+        else if (option == "--cr3") gateway::clientSessions();
+        else if (option == "--cr4") gateway::clientBurst();
+        else gateway::clientRestart();
+        std::printf("%s finished pid=%d\n", mode, pid);
+        GW_CHECK(std::fflush(stdout) == 0 && !std::ferror(stdout));
+        return 0;
+    }
     if (argc == 2) {
         runScenario(argv[1]);
         return 0;
@@ -493,6 +518,23 @@ int main(int argc, char** argv) {
     unsigned count{};
     const auto parsed = std::from_chars(argument.data(), argument.data() + argument.size(), count);
     GW_CHECK(parsed.ec == std::errc{} && parsed.ptr == argument.data() + argument.size() && count > 0);
+#ifdef GATEWAY_RECOVERY_PROBE
+#if defined(_WIN32) && defined(GATEWAY_RECOVERY_STORAGE)
+    if (argc == 4 && std::string_view(argv[1]) == "--cr62-probe") {
+        const std::string_view study(argv[3]);
+        GW_CHECK((study == "mixed" && count == 62) ||
+                 ((study == "residents" || study == "shift") && count == 13));
+        gateway::clientEndurance(count, gateway::processId(), study);
+        return 0;
+    }
+#endif
+    if (argc == 3 && std::string_view(argv[1]) == "--cr61-probe") {
+#else
+    if (argc == 3 && std::string_view(argv[1]) == "--cr6") {
+#endif
+        gateway::clientEndurance(count, gateway::processId());
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--online") {
         gateway::continuous(count);
         return 0;

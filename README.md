@@ -31,6 +31,12 @@ KCP-C1 through KCP-C4 are implemented. C4 was merged in
 2026-11-17, including bounded capacity, fault recovery and development endurance
 validation. Its tool defaults OFF and is not installed or exported.
 
+The [client recovery matrix](docs/development/cr0-client-recovery.md)
+and [local closeout](docs/reviews/cr-closeout.md) cover real TcpClient
+reconnects and gateway session replacement on IOCP and epoll. Login,
+request settlement and stale reply filtering belong to the installed-package
+consumer. The endurance result is specific to its stage-storage configuration.
+
 Formal HP0 performance promotion remains `DEFER`; the fixed-laboratory gate
 is separate from feature correctness and development endurance. Current scope,
 decisions and execution plans are tracked in [roadmap](docs/roadmap.md),

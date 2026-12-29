@@ -1,5 +1,118 @@
 # testing_rules.md
 
+## CR6.3
+
+Retain all earlier captures. Test split headers, block boundaries, body
+corruption, truncation and overrun with the installed CR4 consumer. Check
+Linux stage residency separately from TSan shadow and unclassified bytes.
+Use instrumented and ordinary controls, including a pre-release observation.
+Keep the 128 MiB total RSS cap, regular sampling and all CR6.1 gates.
+Run independent TSan smoke repetitions and both full Release lanes.
+
+## CR6.2
+
+Repeat CR6.1 from new builds. Keep both original archives and the original
+resource gates. Separate the full Windows diagnostic, paired resident-only
+and shifted controls from qualification. A common module, thread count or
+nearby timestamp cannot identify a start routine or a submitting component.
+Test identity reuse, contradictory controls, chronology, terminal retirement,
+stage order and page accounting in `tests/ci/test_gateway_origins.py`.
+
+## CR6.1
+
+Repeat the CR6 gates unchanged. Never use a diagnostic binary, compressed
+workload, heap trim, discarded observation or adjusted OS counter to qualify.
+Check diagnostic ticket identity, actual allocation balance, thread identity
+and process exit separately. Preserve failed captures and pre-fix evidence.
+Enforce the [stage storage contract](../docs/development/cr61-resource-attribution.md)
+on every ticket for both platforms. Validate rehashed mutations in
+`tests/ci/test_gateway_client_endurance.py` and diagnostic corruptions in
+`tests/ci/test_gateway_recovery_resources.py`.
+
+## CR6
+
+Follow the [continuous recovery gate](../docs/development/cr6-client-endurance.md).
+Match the source candidate on both platforms. Check 50 independent Release
+rounds of CR1–5 and the 23 GW cases separately from the measured hour.
+Require both monotonic clocks, uninterrupted resident identities and actual
+receipts, scheduled restart, complete per-case replay, resource trends and
+negative controls. No joining partial runs, counting warm-up or substituting
+Debug, sanitizer or smoke results. Remote CI requires separate authorization.
+
+## CR5
+
+Exercise [same-address restart](../docs/development/cr5-gateway-restart.md)
+on both backends. Prove overlap at the four exit windows using gates and
+observed traffic. Check pre-seal admission, post-seal rejection, stale
+controls, real receipt, revoked work, timer cleanup and repeated stop
+outcomes independently. Replay negative traces and run the backend drain
+contracts alongside the installed consumer.
+
+## CR4
+
+Run [coordinated reconnects](../docs/development/cr4-reconnect-isolation.md)
+in the installed consumer on both backends. Freeze admission, queue, output,
+retry and time limits first. Use actual socket pairs and binding history.
+Require both original residents' receipts while all six logins wait and
+again while each queue limit and slow-reader high water remain occupied.
+Check rejection, retry, successive replacement, reclamation and a full
+second cycle. Replay reordered worker notifications and invalid evidence.
+
+## CR3
+
+Run [session isolation](../docs/development/cr3-session-isolation.md)
+separately from GW, CR1 and CR2 on both backends. Require two takeovers,
+a generation-only refresh, a new session after offline and a healthy peer.
+Release delayed work in reverse order. Check actual queue, handler,
+management, network and client drops, including an old broadcast to a
+still-open endpoint. Require original timer execution, a matching live
+receipt for each reused sequence, released captures and zero online drain.
+
+## CR2
+
+Run [interrupted recovery](../docs/development/cr2-client-recovery.md) in
+the same installed executable as CR1. Require actual EOF and reset, a
+failed automatic attempt, a terminal explicit failure, two distinct stop
+boundaries, full gateway execution with a partial client receipt and
+healthy progress throughout. Reject missing or reordered evidence, silent
+replay, stale binding, duplicate completion and successful final summaries
+that contradict the event stream. Keep both backend archives separate.
+
+## CR1
+
+Run the [two-client round trip](../docs/development/cr1-tcp-client-gateway.md)
+from the installed GW/OL consumer, separately from its 23-case inventory.
+Require both join acknowledgements before business traffic, two heartbeat
+updates, two numbered replies, one broadcast with two actual receipts and
+two graceful client closes. Reconcile exact frames, original bindings,
+request identities, thread roles and empty online state before drain.
+Reject wrong identities, duplicate or missing events, impossible ordering
+and contradictory cleanup even with a successful final line. Allow independent
+worker order and admission/handler logging races. Save both backend traces.
+
+## CR0
+
+Follow the [recovery matrix](../docs/development/cr0-client-recovery.md).
+Hold an actual peer open across cross-thread control admission and quit.
+Re-enter all three public controls during disconnect after quit. On IOCP
+repeat stop and request replacement between cancellation dequeue and
+dispatch. Check both completion counters and weak-owner release. Stage
+all standalone gateway sources, including explicitly built test targets.
+Check the first close reason with and without a rejected mailbox overwrite.
+Prove a queued connect cannot open a socket during drain. Check cancellation,
+object and weak control block release while the loop still exists, well
+before long deadlines. Expire the connect timeout before the first poll,
+quit in its observer, then verify no terminal decision escapes cancellation.
+Also require one terminal decision when the loop keeps running. Distinguish
+disabling inside the decision observer from disabling after registration.
+During gateway replacement, a stale heartbeat must
+fail without advancing the current session's last activity.
+Drive automatic and explicit replacement on real loopback. Require positive
+progress on the replacement and reject an old origin. Use ordering gates for
+the added cases, with timeouts only as watchdogs. Repeat on IOCP and epoll.
+Keep the 23 installed GW cases independently verifiable. They supply the
+server baseline, not evidence of a recovered TcpClient session.
+
 ## OL5
 
 Use a single Release process for two warm-up and 100 measured waves.

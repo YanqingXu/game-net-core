@@ -20,6 +20,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -31,7 +32,8 @@ namespace gamenet::net {
 namespace {
 
 thread_local EventLoop* t_loopInThisThread = nullptr;
-thread_local bool t_attachQuiesceParticipant = false;
+using DrainRearm = detail::EventLoopLifecycleRegistry::DrainRearm;
+thread_local std::optional<DrainRearm> t_attachQuiesceParticipant;
 thread_local const EventLoop* t_timerRetirementLoop = nullptr;
 std::atomic<std::uint64_t> nextExecutorId{1};
 constexpr std::size_t kMaxControlSources = 65536;
@@ -77,18 +79,19 @@ namespace detail {
 EventLoopLifecycleSource
 EventLoopLifecycleRegistry::attachQuiesceParticipant(
     EventLoop& loop,
-    EventLoop::Functor callback) {
+    EventLoop::Functor callback,
+    DrainRearm rearm) {
     if (t_attachQuiesceParticipant) {
         throw std::logic_error(
             "nested EventLoop quiesce-participant attachment is forbidden");
     }
-    t_attachQuiesceParticipant = true;
+    t_attachQuiesceParticipant = rearm;
     try {
         auto source = loop.attachLifecycleNode(std::move(callback));
-        t_attachQuiesceParticipant = false;
+        t_attachQuiesceParticipant.reset();
         return source;
     } catch (...) {
-        t_attachQuiesceParticipant = false;
+        t_attachQuiesceParticipant.reset();
         throw;
     }
 }
@@ -181,6 +184,7 @@ struct EventLoopLifecycleSource::Node {
     bool dirty{false};
     bool active{false};
     bool notifyOnQuiesce{false};
+    DrainRearm drainRearm{DrainRearm::Allow};
 };
 
 struct EventLoopLifecycleSource::State {
@@ -336,6 +340,7 @@ PostResult EventLoopLifecycleSource::signal() const noexcept {
     }
 
     const bool isDrainingSelfSignal =
+        node->drainRearm == DrainRearm::Allow &&
         (state->phase == EventLoopPhase::Quiescing ||
          state->phase == EventLoopPhase::FinalDraining) &&
         state->loop->isInLoopThread() &&
@@ -971,7 +976,8 @@ EventLoopLifecycleSource EventLoop::attachLifecycleNode(Functor cb) {
     auto callback = std::make_shared<Functor>(std::move(cb));
     auto node = std::make_shared<EventLoopLifecycleSource::Node>();
     node->callback = std::move(callback);
-    node->notifyOnQuiesce = t_attachQuiesceParticipant;
+    node->notifyOnQuiesce = t_attachQuiesceParticipant.has_value();
+    node->drainRearm = t_attachQuiesceParticipant.value_or(DrainRearm::Allow);
 
     std::lock_guard lock(lifecycleState_->mutex);
     if (lifecycleState_->phase != EventLoopPhase::Running ||

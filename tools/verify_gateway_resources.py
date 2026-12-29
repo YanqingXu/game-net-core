@@ -47,13 +47,18 @@ def check_series(profile: dict, name: str, values: list[int], baseline: int) -> 
     """First value is the last in-process warm-up for this same phase."""
     cap = min(baseline, values[0]) + profile["allowance"][name]
     require(max(values) <= cap, f"{name} quiet ceiling {cap} exceeded: {values}")
+    check_growth(profile, name, values)
+
+
+def check_growth(profile: dict, name: str, values: list) -> None:
     for key, strict in (("strict", True), ("plateau", False)):
         steps = profile[key + "_transitions"]
         threshold = profile[key + "_bytes"] if name in MEMORY else (1 if strict else 2)
         for i in range(len(values)-steps):
             span = values[i:i+steps+1]
             rises = [b-a for a, b in zip(span, span[1:])]
-            if min(rises) >= int(strict) and (strict or sum(x > 0 for x in rises) >= 2):
+            rising = min(rises) > 0 if strict else min(rises) >= 0 and sum(x > 0 for x in rises) >= 2
+            if rising:
                 require(span[-1]-span[0] < threshold, f"{name} sustained growth: {span}")
 
 
@@ -105,13 +110,16 @@ def logical(record: str, phase: str, held: bool, peaks: dict, profile: dict) -> 
     return obs[3]
 
 
-def process_samples(rows, run: dict, profile: dict, stats: dict):
+def process_samples(rows, run: dict, profile: dict, stats: dict, *, per_round=10, min_threads=5):
     period = profile["period_ms"]*1000
     jitter = profile["jitter_ms"]*1000
     start = last = periodic = ticket = 0
-    end = run["rounds"]*10+1
+    end = run["rounds"]*per_round+1
     for seq, row in enumerate(rows):
         sample = json.loads(row)
+        if profile.get("schema") == "CR6":
+            require(("affinity" in sample) == ("windows_affinity" in profile) and
+                    sample.get("affinity") == profile.get("windows_affinity"), "unexpected process affinity")
         require(all(type(sample[key]) is int for key in ("seq", "pid", "ticket", "us")) and
                 (sample["seq"], sample["pid"]) == (seq, run["pid"]), "incorrect sample sequence or PID")
         us, values = sample["us"], sample["values"]
@@ -126,11 +134,18 @@ def process_samples(rows, run: dict, profile: dict, stats: dict):
         # ticket is the next checkpoint. Only after the last quiet sample
         # has been acknowledged can the loops exit during drain.
         if ticket < end:
-            require(values["threads"] >= 5, "missing gateway threads")
+            require(values["threads"] >= min_threads, "missing gateway threads")
         if sample["ticket"] == -1:
             periodic += 1
             delay = us-start-periodic*period
-            require(ticket and 0 <= delay <= jitter, f"missing or late periodic sample {seq}")
+            if ticket and delay > jitter and profile.get("schema") == "CR6":
+                # Retain the failed run's complete window ledger. No sample
+                # is rescheduled, omitted or allowed to count as on time.
+                if not stats["late_samples"]:
+                    stats["violations"].append(f"late periodic sample {seq}: {delay} us exceeds {jitter} us")
+                stats["late_samples"] += 1
+            else:
+                require(ticket and 0 <= delay <= jitter, f"missing or late periodic sample {seq}")
             stats["max_delay_us"] = max(stats["max_delay_us"], delay)
             continue
         require(sample["ticket"] == ticket, "missing or duplicate checkpoint")

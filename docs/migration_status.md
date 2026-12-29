@@ -1,5 +1,13 @@
 # Migration Status
 
+## Client recovery and session consistency (CR0–CR6.3)
+
+The [local integration candidate](reviews/cr-closeout.md) builds on the
+OL6 merge at `7a78d52e`. It covers client control admission during shutdown,
+retry timer retirement and ConnectEx cancellation. Application recovery
+stays in the separate GW/OL consumer. The installed API and exported
+targets are unchanged. Remote CI and integration are pending authorization.
+
 ## KCP-C4 bounded development validation (2026-11-17)
 
 The separately authorized C4 slice adds intent/rules, an opt-in non-installed

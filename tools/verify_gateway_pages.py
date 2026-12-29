@@ -36,37 +36,36 @@ def numbers(line, prefix):
     return list(map(int, line[len(prefix):].split()))
 
 
-def observations(lines, pid, waves, ticks, bounded, rows):
-    policy = registration("Windows", "0"*64, False, bounded)
-    stats = dict(slots=0, quiet=[[] for _ in range(ticks)])
-    last_thread = 0
-    persistent = set()
-    previous_ms = wave_start = 0
-    final = (ticks+1)*waves+1
-    for line in lines:
-        if not line.startswith("pages "):
-            require(not line.startswith("ol4 "), "unpaired diagnostic ticket")
-            yield line
-            continue
+class PageHistory:
+    """Replay the common PageProbe stream for an entire process lifetime."""
+
+    def __init__(self, pid, residents, final):
+        self.pid = pid
+        self.residents = residents
+        self.final = final
+        self.last_thread = 0
+        self.persistent = set()
+        self.previous = frozenset()
+        self.ticket = 0
+
+    def read(self, line, lines):
         ticket, process, page, root, *threads = numbers(line.strip(), "pages begin ")
         # PageProbe registers the default heap first. Thread ordinals are
         # issued once per (tid, creation time), in order of first sight.
-        minimum = 1 if ticket == final else 5
-        require(ticket == len(rows) <= final and pid == process > 0 and page == 4096 and root == 1 and
+        minimum = 1 if ticket == self.final else self.residents
+        require(ticket == self.ticket <= self.final and self.pid == process > 0 and page == 4096 and root == 1 and
                 minimum <= len(set(threads)) == len(threads) <= 32 and
                 min(threads) > 0 and max(threads) <= 256, "page identity")
         for thread in threads:
-            if thread > last_thread:
-                require(thread == last_thread+1, "invalid thread lifetime")
-                last_thread = thread
+            if thread > self.last_thread:
+                require(thread == self.last_thread+1, "invalid thread lifetime")
+                self.last_thread = thread
             else:
-                require(rows and thread in rows[-1].threads, "resurrected thread lifetime")
-        # Coordinator, management, logic and two workers persist until
-        # drain. At least the original coordinator survives the end ticket.
+                require(thread in self.previous, "resurrected thread lifetime")
         if ticket == 0:
-            persistent.update(threads)
-        persistent.intersection_update(threads)
-        require(len(persistent) >= minimum, "missing persistent threads")
+            self.persistent.update(threads)
+        self.persistent.intersection_update(threads)
+        require(len(self.persistent) >= minimum, "missing persistent threads")
         total = 0
         ends, spans, home, guards = {}, [], set(), set()
         row = take(lines)
@@ -86,6 +85,25 @@ def observations(lines, pid, waves, ticks, bounded, rows):
         end, pages, private, working = numbers(row, "pages end ")
         require(end == ticket and pages == total and home and private >= total*page and working,
                 "inconsistent private commit")
+        self.previous = frozenset(threads)
+        self.ticket += 1
+        return Snapshot(ticket, self.previous, frozenset(home), tuple(sorted(spans)),
+                        sum(n*page for r, _, n, _ in spans if r in guards),
+                        private, working, private-total*page, ())
+
+
+def observations(lines, pid, waves, ticks, bounded, rows):
+    policy = registration("Windows", "0"*64, False, bounded)
+    stats = dict(slots=0, quiet=[[] for _ in range(ticks)])
+    previous_ms = wave_start = 0
+    history = PageHistory(pid, 5, (ticks+1)*waves+1)
+    for line in lines:
+        if not line.startswith("pages "):
+            require(not line.startswith("ol4 "), "unpaired diagnostic ticket")
+            yield line
+            continue
+        snapshot = history.read(line, lines)
+        ticket = snapshot.ticket
         raw = take(lines)
         wave, tick = divmod(ticket-1, ticks+1) if ticket else (-1, 0)
         kind = "start" if not ticket else "end" if wave == waves else "quiet" if tick else "load"
@@ -98,15 +116,13 @@ def observations(lines, pid, waves, ticks, bounded, rows):
         require(ms >= previous_ms and (not tick or ms-wave_start >= tick*interval),
                 "invalid diagnostic clock")
         previous_ms = ms
-        values = dict(private=private)
+        values = dict(private=snapshot.private)
         if kind != "end":
             resources(match[2], policy, stats, values, kind, tick, wave+1)
         else:
             require(not match[2], "unexpected end data")
-        heap = tuple(values.get(k) for k in ("heap_allocated", "heap_committed"))
-        rows.append(Snapshot(ticket, frozenset(threads), frozenset(home), tuple(sorted(spans)),
-                             sum(n*page for r, _, n, _ in spans if r in guards),
-                             private, working, private-total*page, heap))
+        snapshot.heap = tuple(values.get(k) for k in ("heap_allocated", "heap_committed"))
+        rows.append(snapshot)
         yield raw + "\n"
 
 
